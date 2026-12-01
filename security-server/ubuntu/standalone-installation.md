@@ -19,7 +19,7 @@ From a checked-out copy of this repository:
 
 ```bash
 cd security-server/scripts
-sudo ./install-ubuntu.sh
+sudo bash ./install-ubuntu.sh
 ```
 
 The script will:
