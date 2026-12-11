@@ -95,8 +95,8 @@ check_os() {
   fi
 
   case "${VERSION_CODENAME:-}" in
-    jammy) PLATFORM_CODENAME="jammy"; EXPECTED_VERSION="7.8.2-1.ubuntu22.04" ;;
-    noble) PLATFORM_CODENAME="noble"; EXPECTED_VERSION="7.8.2-1.ubuntu24.04" ;;
+    jammy) PLATFORM_CODENAME="jammy"; EXPECTED_VERSION="7.8.3-1.ubuntu22.04" ;;
+    noble) PLATFORM_CODENAME="noble"; EXPECTED_VERSION="7.8.3-1.ubuntu24.04" ;;
     *)
       result FAIL "OS: unsupported Ubuntu release (VERSION_CODENAME=${VERSION_CODENAME:-unknown})."
       return
@@ -266,7 +266,7 @@ check_repository() {
     result SKIP "CamDX repository: platform not determined, skipping."
     return
   fi
-  local expected_repo="camdx-deb-$PLATFORM_CODENAME-7.8.2"
+  local expected_repo="camdx-deb-$PLATFORM_CODENAME-7.8.3"
   local expected_uri="https://repository.camdx.gov.kh/repository/$expected_repo"
   local active_in="" ambiguous_in="" f state
   for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do

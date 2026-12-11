@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # install-ubuntu.sh — safe fresh installation of the CamDX Security Server
-# 7.8.2 on supported Ubuntu platforms (22.04 Jammy / 24.04 Noble, amd64).
+# 7.8.3 on supported Ubuntu platforms (22.04 Jammy / 24.04 Noble, amd64).
 #
 # This script is for a FRESH Security Server only. It refuses to run
 # against a host that already has a Security Server installed, has any
@@ -12,9 +12,9 @@
 # this script's.
 #
 # Usage:
-#   sudo ./install-ubuntu.sh [--admin-user NAME]
-#   sudo ./install-ubuntu.sh --preflight
-#   sudo ./install-ubuntu.sh --help
+#   sudo bash ./install-ubuntu.sh [--admin-user NAME]
+#   sudo bash ./install-ubuntu.sh --preflight
+#   bash ./install-ubuntu.sh --help
 #
 # MODE: safe preseed, based on the validated frozen-package interface.
 # The only Debconf value this script preseeds is the admin
@@ -35,7 +35,7 @@ PROG_NAME="$(basename "$0")"
 CAMDX_KEY_FPR_EXPECTED="B387E4CB3C3DE46723AD8E2E13CA752F04194DBF"
 CAMDX_KEY_URL="https://repository.camdx.gov.kh/repository/camdx-anchors/api/gpg/key/0x04194DBF-pub.asc"
 CAMDX_KEYRING="/etc/apt/keyrings/camdx-archive-keyring.gpg"
-CAMDX_REPO_LIST="/etc/apt/sources.list.d/camdx-7.8.2.list"
+CAMDX_REPO_LIST="/etc/apt/sources.list.d/camdx-7.8.3.list"
 
 ADMIN_USER=""
 PREFLIGHT_ONLY=0
@@ -50,10 +50,10 @@ fail() { log "[FAIL] $*"; log "STOP: installation aborted."; exit 1; }
 
 usage() {
   cat <<'EOF'
-install-ubuntu.sh — CamDX Security Server 7.8.2 Ubuntu installer
+install-ubuntu.sh - CamDX Security Server 7.8.3 Ubuntu installer
 
 Usage:
-  sudo ./install-ubuntu.sh [options]
+  sudo bash ./install-ubuntu.sh [options]
 
 Options:
   --admin-user NAME   Administrator account to create/use for the
@@ -137,13 +137,13 @@ detect_platform() {
   case "${VERSION_CODENAME:-}" in
     jammy)
       PLATFORM_CODENAME="jammy"
-      PLATFORM_REPO="camdx-deb-jammy-7.8.2"
-      PLATFORM_EXPECTED_VERSION="7.8.2-1.ubuntu22.04"
+      PLATFORM_REPO="camdx-deb-jammy-7.8.3"
+      PLATFORM_EXPECTED_VERSION="7.8.3-1.ubuntu22.04"
       ;;
     noble)
       PLATFORM_CODENAME="noble"
-      PLATFORM_REPO="camdx-deb-noble-7.8.2"
-      PLATFORM_EXPECTED_VERSION="7.8.2-1.ubuntu24.04"
+      PLATFORM_REPO="camdx-deb-noble-7.8.3"
+      PLATFORM_EXPECTED_VERSION="7.8.3-1.ubuntu24.04"
       ;;
     *)
       fail "Unsupported Ubuntu release (VERSION_CODENAME=${VERSION_CODENAME:-unknown}). This script supports jammy (22.04) and noble (24.04) only."
@@ -464,8 +464,69 @@ check_conflicting_repos() {
   done
 }
 
+# check_installer_owned_source_consistency()
+#
+# check_conflicting_repos() above deliberately skips $CAMDX_REPO_LIST (it is
+# this installer's own file, not a third-party conflict). That is correct
+# for detecting OTHER conflicting sources, but it leaves a gap: if a prior
+# run of this same script was interrupted after writing $CAMDX_REPO_LIST,
+# that stale installer-owned file is still active and can make
+# install_prerequisites()'s own first 'apt-get update' trust an unverified
+# or incorrect signing source, before install_signing_key()/
+# configure_repository() ever get a chance to regenerate it later in this
+# same run.
+#
+# An earlier version of this function tried to positively verify such a
+# file (active-entry count, platform match, signed-by path, keyring
+# validity, keyring fingerprint) rather than simply rejecting its
+# existence. Independent review demonstrated that approach still accepted
+# several unsafe configurations a hand-written parser could not reliably
+# catch: an entry with a 'trusted=yes' option (which tells APT to skip
+# signature verification entirely, regardless of signed-by); a hostname
+# that merely contains the expected repository name as a substring (e.g.
+# an attacker-controlled host embedding it) rather than matching the
+# actual configured source; an incorrect Ubuntu distribution suite word;
+# and a keyring that contains the correct expected key ALONGSIDE an
+# unrelated extra key, which still passes a "does it contain the expected
+# fingerprint" check while also trusting a key it should not. Writing a
+# parser robust enough to reject every one of these, and whatever else
+# this format allows, is not a bar this function can meet with hand-rolled
+# string matching - this is exactly the class of problem APT's existing
+# parser already solves correctly, and this script will not duplicate it.
+#
+# This function therefore does not parse or evaluate the file's content at
+# all. If an installer-owned repository file already exists at
+# $CAMDX_REPO_LIST (a regular file or a symlink, dangling or not), that by
+# itself STOPs this run before any APT operation, regardless of whether
+# the file's content would otherwise look correct. The remediation is the
+# same safe, non-destructive action regardless of why the file exists:
+# back it up and move it outside APT's active sources directory, then
+# re-run; this script never deletes the signing keyring, since it may be
+# referenced by other configuration this administrator still needs.
+check_installer_owned_source_consistency() {
+  if [ -e "$CAMDX_REPO_LIST" ] || [ -L "$CAMDX_REPO_LIST" ]; then
+    fail "A pre-existing CamDX repository file was found at $CAMDX_REPO_LIST. This fresh-installation script requires a clean repository preparation state. Back up and move this file outside the active APT sources directory, then re-run the installer. Do not delete the signing keyring."
+  fi
+}
+
 configure_repository() {
   info "Configuring the CamDX $PLATFORM_CODENAME repository..."
+  # main() already ran check_conflicting_repos before install_prerequisites'
+  # own 'apt-get update', so a stale/conflicting active entry never reaches
+  # that first update as a confusing low-level apt error. This second call
+  # is a cheap, idempotent re-check immediately before writing the repo
+  # file, in case something changed in between.
+  #
+  # What 'signed-by=$CAMDX_KEYRING' actually verifies: APT does not sign
+  # individual .deb package files the way RPM signs individual packages;
+  # instead, apt-get update fetches this repository's InRelease file and
+  # verifies ITS GPG signature against this keyring. InRelease itself
+  # embeds a SHA256 checksum for every Packages index it covers, each
+  # Packages entry embeds a SHA256 checksum for every .deb it describes,
+  # and 'apt-get install' verifies a downloaded .deb against that chain
+  # before accepting it. The integrity guarantee is real, but it runs
+  # entirely through this one signed metadata file and its checksums,
+  # not through a signature on each package individually.
   check_conflicting_repos
   echo "deb [arch=all,amd64 signed-by=$CAMDX_KEYRING] https://repository.camdx.gov.kh/repository/$PLATFORM_REPO $PLATFORM_CODENAME main" \
     > "$CAMDX_REPO_LIST"
@@ -570,7 +631,7 @@ print_result() {
 
   cat <<EOF
 
-CamDX Security Server 7.8.2 installation complete
+CamDX Security Server 7.8.3 installation complete
 
 Platform: Ubuntu $PLATFORM_CODENAME
 Package:  $installed_version
@@ -612,6 +673,7 @@ run_preflight() {
   fi
 
   check_conflicting_repos || true
+  check_installer_owned_source_consistency || true
 
   info "Preflight complete."
 }
@@ -630,6 +692,8 @@ main() {
   detect_platform
   check_existing_install
   check_time_sync install
+  check_conflicting_repos
+  check_installer_owned_source_consistency
   install_prerequisites
   ensure_admin_user
   install_signing_key

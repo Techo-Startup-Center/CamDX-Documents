@@ -45,7 +45,7 @@ This inbound connectivity lets CamDX monitor the ecosystem and provide statistic
 |---|---|---|---|---|
 | Security Server to peer Security Server | Outbound | `5500`, `5577` | TCP | Applies to both service-consumer-initiated and service-producer-initiated exchange, see §6 |
 | Peer Security Server to Security Server | Inbound | `5500`, `5577` | TCP | Same ports as above |
-| Consumer information system to Security Server | Inbound | Deployment-specific (HTTP/HTTPS) | TCP | Source is in the member's internal network. The exact client-proxy port depends on your deployment; confirm it as part of your CamDX configuration/onboarding if needed. |
+| Consumer information system to Security Server | Inbound | Deployment-specific (HTTP/HTTPS) | TCP | Source is in the member's internal network. The exact client-proxy port or ports depend on your deployment (a deployment may use more than one, for example separate HTTP and HTTPS listeners); confirm them as part of your CamDX configuration/onboarding if needed. |
 | Security Server to producer information system | Outbound | `80`, `443`, other as agreed | TCP | Target is in the member's internal network |
 | Administrator to Security Server Admin UI | Inbound | `4000` | TCP | Restrict the source to your internal/administrative network |
 | Security Server to local Operational Monitoring daemon | Outbound (internal) | `2080` | TCP | Applies to the local (default) Operational Monitoring deployment; see §7 |
@@ -91,7 +91,7 @@ A replicated native HA pair ([Ubuntu HA](./ubuntu/high-availability-installation
 | Load balancer | Primary, Secondary | `5588/TCP` | HTTP health check |
 | Load balancer / authorized peers | Primary, Secondary | `5500/TCP` | X-Road peer traffic |
 | Load balancer / authorized peers | Primary, Secondary | `5577/TCP` | Peer/OCSP-related traffic |
-| Internal consumer network / load balancer | Primary, Secondary | Deployment-specific client-proxy port | Consumer information-system traffic |
+| Internal consumer network / load balancer | Primary, Secondary | Deployment-specific client-proxy port(s) | Consumer information-system traffic |
 | Administration network | Primary, Secondary | `4000/TCP` | Administration/diagnostics |
 
 - Every rule in §2 (outbound to CamDX) and §3/§7 (inbound CamDX monitoring, Operational Monitoring) applies to **each** active node independently, not only to whichever node currently carries traffic.
@@ -100,4 +100,4 @@ A replicated native HA pair ([Ubuntu HA](./ubuntu/high-availability-installation
 - The replication port (`5433` or as configured) and SSH (`22`) must be restricted to the two cluster nodes only, never opened broadly.
 - The health-check port (`5588`) should be reachable only from the load balancer's own health-check source address(es), not from the general network.
 - Do not load-balance the Admin UI (`4000`) as if both nodes were equally writable; the secondary's Admin UI is read-only except for token/PIN operations. Route administrators to the primary directly, or scope the VIP's `4000` forwarding accordingly.
-- External traffic to `5500`/`5577` and the client-proxy port must use Layer 4/TCP passthrough; TLS termination stays on the Security Server, never on the load balancer.
+- External traffic to `5500`/`5577` and the client-proxy port(s) must use Layer 4/TCP passthrough; TLS termination stays on the Security Server, never on the load balancer.

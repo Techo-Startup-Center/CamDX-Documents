@@ -1,4 +1,4 @@
-# CamDX 7.8.2 Security Server Member Migration - Parallel Replacement / Blue-Green
+# CamDX 7.8.3 Security Server Member Migration - Parallel Replacement / Blue-Green
 
 ```text
 CamDX's approved member Security Server migration procedure: APPROVED - FINAL.
@@ -17,14 +17,18 @@ Execution against a real member requires CamDX authorization and coordination fo
 
 ## 1. Scope
 
-**Target:** an existing CamDX member Security Server, migrated to a clean CamDX 7.8.2 replacement Security Server.
+**Target:** an existing CamDX member Security Server, migrated to a clean CamDX 7.8.3 replacement Security Server.
+
+This same procedure also governs the **maintenance-release case** (replacing an already-deployed CamDX 7.8.2 Security Server with a clean 7.8.3 one), not only migration from an older generation. Section 3 distinguishes what changes and does not change by source generation; nothing in this procedure is specific to one source version. See [Upgrade and Migration](./README.md) §3 for topology-specific eligibility, prerequisites, and safeguards for the 7.8.2→7.8.3 maintenance case across native and container deployments.
 
 **Migration principle: do not transform OLD in place. Deploy NEW beside OLD.**
 
 - OLD is not upgraded or transformed in place at the X-Road software/configuration level, except for the controlled traffic-steering (Phase 4, Phase 7), monitoring (Phase 3), and later retirement (Phase 10, Phase 11) actions this procedure itself describes.
-- NEW is a clean CamDX 7.8.2 deployment, built via an approved fresh-install path: [Ubuntu](../ubuntu/standalone-installation.md), [RHEL](../rhel/standalone-installation.md), or [Container](../container/deployment.md).
+- NEW is a clean CamDX 7.8.3 deployment, built via an approved fresh-install path: [Ubuntu](../ubuntu/standalone-installation.md), [RHEL](../rhel/standalone-installation.md), or [Container](../container/deployment.md).
 - NEW receives a **new** Security Server Code; OLD's code and identity are never reused or cloned onto NEW.
 - OLD stays operational until NEW is accepted (Phase 9), then drained (Phase 10) and eventually retired (Phase 11).
+
+**This is always independent-identity replacement, never identity-preserving replacement.** NEW never assumes OLD's Security Server Code, AUTH/SIGN identity, or database. Never point NEW at OLD's existing database (local or remote) and never let OLD and NEW write to the same `serverconf`/`messagelog`/`op-monitor` schema concurrently: two independently-operating Security Servers sharing one identity or one writable database is not a safe configuration this procedure supports, regardless of platform or topology. If a member's situation appears to require preserving OLD's exact identity on NEW, that is not this procedure; contact CamDX before attempting it.
 
 **Primary member-side traffic model:**
 
@@ -33,7 +37,7 @@ Application
         |
      Member-controlled Layer-4 load balancer
       /    \
-    OLD    NEW (7.8.2)
+    OLD    NEW (7.8.3)
 
 CamDX central monitoring / Operational Monitoring:
     observes OLD AND NEW concurrently
@@ -56,7 +60,7 @@ Not every member uses a load balancer. Where a member uses a direct application-
 
 ## 3. Source-generation handling
 
-The same Parallel Replacement pattern applies regardless of which CamDX/X-Road generation OLD is running, because NEW is always a clean 7.8.2 deployment, not a multi-hop package-upgrade transformation of OLD. This procedure does not require, and does not describe, such an upgrade chain.
+The same Parallel Replacement pattern applies regardless of which CamDX/X-Road generation OLD is running, including when OLD is itself a 7.8.2 deployment and this is a maintenance-release replacement rather than a cross-generation migration, because NEW is always a clean 7.8.3 deployment, not a multi-hop package-upgrade transformation of OLD. This procedure does not require, and does not describe, such an upgrade chain.
 
 The source generation still matters for:
 
@@ -84,7 +88,7 @@ Before deploying NEW, capture OLD's current state:
 
 Confirm the member's topology is compatible with Parallel Replacement before proceeding: this procedure assumes some member-controlled traffic-steering mechanism exists. A member with a single hard-coded endpoint and no application-level flexibility requires a separately designed cutover approach; contact CamDX.
 
-## Phase 1 - Build NEW 7.8.2
+## Phase 1 - Build NEW 7.8.3
 
 Use only an approved fresh-install path: [Ubuntu](../ubuntu/standalone-installation.md), [RHEL](../rhel/standalone-installation.md), or [Container](../container/deployment.md). Do not improvise deployment steps beyond the canonical guide used.
 

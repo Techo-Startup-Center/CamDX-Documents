@@ -1,6 +1,6 @@
 # CamDX Security Server - Common Initial Configuration
 
-This document covers the Security Server configuration steps that are the same regardless of whether the underlying operating system is Ubuntu, RHEL, or the container deployment. Each OS-specific installation guide hands off here after installation completes. UI labels below are the exact X-Road 7.8.2 Admin UI terms from the upstream Security Server User Guide; where this document says to click a specific button, that is the literal button text, not a paraphrase.
+This document covers the Security Server configuration steps that are the same regardless of whether the underlying operating system is Ubuntu, RHEL, or the container deployment. Each OS-specific installation guide hands off here after installation completes. UI labels below are the exact X-Road 7.8.3 Admin UI terms from the upstream Security Server User Guide; where this document says to click a specific button, that is the literal button text, not a paraphrase. As of the CamDX 7.8.3-R1 source (`3887c949e`, "Update Security Server UI terminology to CamDX"), several Admin UI help/dialog strings that previously read "X-Road" now read "CamDX" directly (e.g. the Make Owner confirmation dialog, the client/member-code tooltips, and the AUTH/SIGN key help text): this document's own prose below has been reviewed against that change, not merely version-bumped.
 
 ## 1. Security Server member information
 
@@ -286,4 +286,4 @@ Remote/external Operational Monitoring is a supported alternative: a dedicated O
 - [`network-requirements.md`](./network-requirements.md): connectivity this configuration workflow depends on.
 - [`high-availability-deployment-profile.md`](./high-availability-deployment-profile.md): source of every `<PRIMARY_FQDN>`/`<SECONDARY_FQDN>`/`<VIP_FQDN>` value referenced in §9.
 - [Ubuntu HA Installation](./ubuntu/high-availability-installation.md), [RHEL HA Installation](./rhel/high-availability-installation.md): the HA-specific procedure §9 above refers to.
-- Upstream X-Road Security Server User Guide and Security Server Installation Guide (`nordic-institute/X-Road`, version 7.8.2): source of the UI terminology used throughout this document.
+- Upstream X-Road Security Server User Guide and Security Server Installation Guide (`nordic-institute/X-Road`, version 7.8.3): source of the UI terminology used throughout this document, reviewed against the CamDX-specific terminology commit noted in the introduction above.
