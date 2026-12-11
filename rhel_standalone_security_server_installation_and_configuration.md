@@ -1,5 +1,9 @@
 # Security Server Installation Guide for RHEL
 
+**Legacy document - superseded.** This guide covers an older release (X-Road 7.3.2) and is preserved here for historical reference only; it is not the current installation guidance and is not maintained going forward. For the current, supported RHEL fresh-installation procedure, see [RHEL Standalone Installation](security-server/rhel/standalone-installation.md). For the current RHEL HA procedure, see [RHEL HA Installation](security-server/rhel/high-availability-installation.md). See [security-server/README.md](security-server/README.md) for the full current documentation set.
+
+---
+
 X-ROAD 7.3.2
 
 Standalone Security Server Installation and Configuration

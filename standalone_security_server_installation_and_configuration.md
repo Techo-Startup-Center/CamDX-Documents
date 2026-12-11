@@ -1,5 +1,9 @@
 # Security Server Installation Guide for Ubuntu
 
+**Legacy document - superseded.** This guide covers an older release (X-Road 7.4.2) and is preserved here for historical reference only; it is not the current installation guidance and is not maintained going forward. For the current, supported Ubuntu fresh-installation procedure, see [Ubuntu Standalone Installation](security-server/ubuntu/standalone-installation.md). For the current Ubuntu HA procedure, see [Ubuntu HA Installation](security-server/ubuntu/high-availability-installation.md). See [security-server/README.md](security-server/README.md) for the full current documentation set.
+
+---
+
 X-ROAD 7.4.2
 
 Standalone Security Server Installation and Configuration
