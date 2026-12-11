@@ -103,14 +103,26 @@ Confirm the HA network ports from [Network Requirements](../network-requirements
 
 ## Phase 2 - Install CamDX Security Server on both nodes
 
-Use the same validated installer as a standalone deployment, on **each** clean node:
+Use the same validated installer as a standalone deployment. On **each** clean node independently (the primary and the secondary each need their own clone; this is not a file you copy between them), obtain the documentation repository and installer exactly as [Ubuntu Standalone Installation](./standalone-installation.md) §2 describes, including its `git` prerequisite and the safe remediation it requires if a stale CamDX repository configuration causes an APT error:
 
 ```bash
-cd security-server/scripts
+git clone --branch main https://github.com/Techo-Startup-Center/CamDX-Documents.git
+cd CamDX-Documents/security-server/scripts
+```
+
+Then, still on that same node, run the same explicit preflight step [Ubuntu Standalone Installation](./standalone-installation.md) §3 requires, and resolve every `FAIL` before proceeding:
+
+```bash
+sudo bash ./install-ubuntu.sh --preflight
+```
+
+Once preflight is clear on that node, run the real installation:
+
+```bash
 sudo bash ./install-ubuntu.sh
 ```
 
-See [Ubuntu Standalone Installation](./standalone-installation.md) §2 for what the script does; it installs local Operational Monitoring automatically as part of the standard install, on both nodes. **Do not run Initial Configuration yet** on either node. The script asks for (or accepts via `--admin-user`) the X-Road Admin UI account name for that node; record the name you actually used for the primary and the secondary as `<PRIMARY_ADMIN_USER>` and `<SECONDARY_ADMIN_USER>` in your HA Deployment Profile §2 now. **This account is for the Admin UI only; it does not grant `sudo`.** Separately, confirm (or arrange with your organization) the existing, SSH/`sudo`-capable operating-system account on each node and record it as `<PRIMARY_OS_ADMIN_USER>`/`<SECONDARY_OS_ADMIN_USER>` in the same profile section; this is the account Phase 5 and Phase 11 actually use for every privileged command.
+See [Ubuntu Standalone Installation](./standalone-installation.md) §3 for what the script does; it installs local Operational Monitoring automatically as part of the standard install, on both nodes. **Do not run Initial Configuration yet** on either node. The script asks for (or accepts via `--admin-user`) the X-Road Admin UI account name for that node; record the name you actually used for the primary and the secondary as `<PRIMARY_ADMIN_USER>` and `<SECONDARY_ADMIN_USER>` in your HA Deployment Profile §2 now. **This account is for the Admin UI only; it does not grant `sudo`.** Separately, confirm (or arrange with your organization) the existing, SSH/`sudo`-capable operating-system account on each node and record it as `<PRIMARY_OS_ADMIN_USER>`/`<SECONDARY_OS_ADMIN_USER>` in the same profile section; this is the account Phase 5 and Phase 11 actually use for every privileged command.
 
 On each node, confirm the installation is readiness-clean:
 

@@ -1,5 +1,9 @@
 # High Availability Security Server with External Load Balancer and Opmonitor
 
+**Legacy document - superseded.** This guide covers an older release (X-Road 7.3.2) and is preserved here for historical reference only; it is not the current installation guidance and is not maintained going forward. For the current, supported RHEL HA procedure, see [RHEL HA Installation](security-server/rhel/high-availability-installation.md). Coordinated native HA deployment requires separate CamDX coordination; see [Upgrade and Migration](security-server/upgrade/README.md) §6. See [security-server/README.md](security-server/README.md) for the full current documentation set.
+
+---
+
 X-Road 7.3.2
 
 High Availability Setup
