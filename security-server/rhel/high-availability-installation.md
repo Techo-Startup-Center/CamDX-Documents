@@ -214,7 +214,9 @@ Expected result: `Version: 7.8.3`, `Release: 1.el9`, from your configured CamDX 
 sudo dnf install --assumeno xroad-database-local xroad-securityserver
 ```
 
-This is the authoritative proof that the complete installation transaction resolves, not just one dependency checked earlier: the full transaction (every package that would be installed, including every BaseOS/AppStream/EPEL dependency) prints, then the command aborts without making any change; a nonzero exit code here is expected. **Read the printed transaction itself; a nonzero exit code alone is not the check.** `xroad-database-local` and `xroad-securityserver` pull in several other `xroad-*` packages (for example `xroad-base`, `xroad-proxy`, and any `xroad-addon-*` packages this deployment needs); the `dnf info` check above only confirmed one of them. Scan the printed "Installing:"/"Installing dependencies:" list and confirm every `xroad-*` entry shows version `7.8.3` and a repository column naming your configured CamDX repository, not a stale or unexpected source; a transitively-pulled package resolving from the wrong repository or version would not necessarily produce a nonzero exit code or an error message. **STOP** if `dnf` instead reports a dependency error before reaching the transaction summary, or if any `xroad-*` entry in the printed transaction does not show version `7.8.3` from your configured CamDX repository; resolve it before continuing.
+This is the authoritative proof that the complete installation transaction resolves, not just one dependency checked earlier: `--assumeno` prints the full transaction (every package that would be installed, including every BaseOS/AppStream/EPEL dependency), then cancels it without making any change. **A nonzero exit code here is expected, but it is not by itself proof that dependency resolution succeeded.** `dnf` exits nonzero both when `--assumeno` cancels a transaction it successfully resolved, and when it hits a genuine dependency error before ever reaching a transaction summary; the exit code alone does not distinguish these two outcomes. Require both of the following together, not either alone: a real transaction summary is printed (not an error in its place), **and** the command then reports the expected cancellation. **STOP** on a dependency-resolution error reported before any transaction summary appears; do not treat that nonzero exit the same as a successfully previewed-then-cancelled transaction.
+
+Once a valid transaction summary has printed, read it; a nonzero exit code alone is not the check. `xroad-database-local` and `xroad-securityserver` pull in several other `xroad-*` packages (for example `xroad-base`, `xroad-proxy`, and any `xroad-addon-*` packages this deployment needs); the `dnf info` check above only confirmed one of them. Scan the printed transaction summary and confirm every `xroad-*` entry shows version `7.8.3`, release `1.el9` (the full `7.8.3-1.el9` approved version, not version alone), and a repository column naming your configured CamDX repository, not a stale or unexpected source; a transitively-pulled package resolving from the wrong repository or version would not necessarily produce a nonzero exit code or an error message. **STOP** if `dnf` instead reports a dependency error before reaching the transaction summary, or if any `xroad-*` entry in the printed transaction does not show version `7.8.3-1.el9` from your configured CamDX repository; resolve it before continuing.
 
 **Install.**
 
@@ -225,7 +227,19 @@ sudo xroad-add-admin-user camdx-systemadmin
 
 (Use any name except `xroad`, which is reserved for the X-Road system user; record the name you actually used for this node as `<PRIMARY_ADMIN_USER>` or `<SECONDARY_ADMIN_USER>` in your HA Deployment Profile §2.) If the account does not already exist, `xroad-add-admin-user` creates it and runs the standard `passwd` prompt interactively; run this from an interactive terminal and set the password you will use to log into the Admin UI. If it already exists, this command only adds it to the required groups and does not touch its existing password. **This account is for the Admin UI only; `xroad-add-admin-user` grants X-Road role-group membership, not `wheel`/`sudo`.** Separately, confirm (or arrange with your organization) the existing, SSH/`sudo`-capable operating-system account on each node and record it as `<PRIMARY_OS_ADMIN_USER>`/`<SECONDARY_OS_ADMIN_USER>` in the same profile section; this is the account Phase 5 and Phase 11 actually use for every privileged command.
 
-**Install local Operational Monitoring now, as part of this installation phase, before any later stop barrier:**
+**Install local Operational Monitoring now, as part of this installation phase, before any later stop barrier.** Confirm its version and provenance first, the same way the earlier Pre-install check did for the core packages; this package is installed separately and was not covered by that earlier transaction preview:
+
+```bash
+dnf info xroad-addon-opmonitoring
+```
+
+Expected result: `Version: 7.8.3`, `Release: 1.el9`, from your configured CamDX repository. **STOP** if the candidate does not resolve to `7.8.3-1.el9` from that repository; resolve the same way the Pre-install check describes before continuing.
+
+```bash
+sudo dnf install --assumeno xroad-addon-opmonitoring
+```
+
+**A nonzero exit code here is expected, but it is not by itself proof that dependency resolution succeeded** (the same distinction the earlier Pre-install check makes for the core packages): require both a valid transaction summary and the expected cancellation together, not either alone, and **STOP** on a dependency-resolution error reported before any summary appears. Once a valid summary has printed, read it: confirm `xroad-addon-opmonitoring` itself, and any further `xroad-*` dependency it pulls in, show version `7.8.3`, release `1.el9` (the full `7.8.3-1.el9` approved version), from your configured CamDX repository.
 
 ```bash
 sudo dnf install xroad-addon-opmonitoring

@@ -1,5 +1,9 @@
 # Security Server HA Cluster with External Loadbalancer
 
+**Legacy document - superseded.** This Ansible playbook was tested against Ubuntu 18.04 LTS and an older X-Road release; it is preserved here for historical reference only and is not maintained going forward. For the current, supported HA procedures, see [Ubuntu HA Installation](../security-server/ubuntu/high-availability-installation.md) and [RHEL HA Installation](../security-server/rhel/high-availability-installation.md). Coordinated native HA deployment requires separate CamDX coordination; see [Upgrade and Migration](../security-server/upgrade/README.md) §6. See [security-server/README.md](../security-server/README.md) for the full current documentation set.
+
+---
+
 This ansible playbook installs and configures a master-replica security server cluster, Nginx and External Operational Monitoring.
 
 The playbook has been tested with Ubuntu 18.04 LTS and ansible 2.9.27

@@ -4,7 +4,9 @@ This document is for new container deployments. If this is an existing CamDX Sec
 
 This guide gets a fresh Security Server deployed and ready for [Initial Configuration](../initial-configuration.md). It does not configure your member identity, Security Server Code, token, keys, certificates, or registration, that is a separate step, covered there.
 
-**Before production handoff:** CamDX requires `message-body-logging=false` (see [Initial Configuration](../initial-configuration.md)). Applying this on a container deployment currently requires CamDX-provided container configuration guidance. Contact CamDX for this before going to production.
+**Three distinct milestones, not one:** (1) this guide's own completion is a *fresh deployment*, a running, unconfigured Security Server; (2) completing [Initial Configuration](../initial-configuration.md) is *CamDX onboarding/registration*, connecting it to your member identity and the CamDX governing authority; (3) *production acceptance* is a separate milestone after both of the above. Production acceptance itself applies to every deployment model, not only containers; what is specific to a container deployment is the additional [Container Production Hardening Checklist](./production-hardening-checklist.md) this guide points to below, covering concerns (Docker host hardening, volume persistence, published-port exposure) that have no equivalent in a native Ubuntu/RHEL deployment. Do not treat any one of these three milestones as implying the next.
+
+**Before production handoff:** complete the [Container Production Hardening Checklist](./production-hardening-checklist.md). It also requires `message-body-logging=false` (see [Initial Configuration](../initial-configuration.md)); applying this on a container deployment currently requires CamDX-provided container configuration guidance. Contact CamDX for this, and for any other checklist item flagged as requiring CamDX coordination, before going to production.
 
 ## 1. Image identity
 
@@ -134,6 +136,14 @@ volumes:
     name: camdx-security-server-etc-xroad
 ```
 
+Create the deployment root and the two subdirectories these compose files expect, then save each block above into the matching file:
+
+```bash
+mkdir -p postgres security-server
+```
+
+Save the first block above as `postgres/compose.yaml`, and the second as `security-server/compose.yaml`. All commands in this guide from here on assume you are running them from this deployment root (the directory directly containing `postgres/` and `security-server/`), not from inside either subdirectory.
+
 Two separate `.env` files are required, one per compose file (§10). Both must exist and be populated before either service is started.
 
 ## 5. Persistence
@@ -221,6 +231,33 @@ No `HEALTHCHECK` is baked into the image itself; the health-check mechanism is t
 
 Do not publish PostgreSQL (`5432`) externally. Restrict the Admin UI and health endpoint to your authorized administrator/monitoring network rather than binding them to `0.0.0.0`.
 
+**Reaching the loopback-bound Admin UI (`4000`) from a remote administration workstation.** The validated Compose scaffold in §4 binds `4000`/`5588` to `127.0.0.1`, meaning only processes on the Docker host itself can connect directly; this is intentional, not a defect to work around by rebinding to `0.0.0.0`. To reach the Admin UI securely from your own workstation, use an SSH local port forward to the host, explicitly binding the local side to the loopback interface too, then browse to the forwarded local port:
+
+```bash
+ssh -N -L 127.0.0.1:4000:127.0.0.1:4000 <ADMIN_OS_USER>@<DOCKER_HOST>
+```
+
+(`-N` forwards only, without opening a remote shell; the explicit `127.0.0.1:` on the local side of `-L` keeps the forwarded port bound to your own workstation's loopback interface too, not every interface it has.) Leave that session running, then browse to `https://127.0.0.1:4000` on your own workstation; the connection is tunneled over SSH to the host's loopback interface, never exposed on any other network interface. Add `-L 127.0.0.1:5588:127.0.0.1:5588` to the same command if your monitoring tooling also needs the health endpoint this way. Do not substitute a Compose port-binding change (e.g. `0.0.0.0:4000:4000`) for this tunnel as a convenience; that removes the loopback restriction for every host network interface, not just for your own access.
+
+**The SSH tunnel secures the network path only; it does not verify the Admin UI's TLS certificate for you.** The certificate your browser sees at `https://127.0.0.1:4000` is the one generated locally at the container's first initialization (§5), self-signed and not issued by a certificate authority your browser already trusts; your browser will show a certificate warning for it regardless of the tunnel. **Confirming you reached the intended `<DOCKER_HOST>` through the SSH destination you specified is not certificate verification; it only confirms the network path, not the certificate presented at the end of it.** Before accepting the warning, verify the certificate's actual fingerprint through a trusted administrative channel independent of the browser connection you are verifying, for example by connecting directly on the Docker host itself (the same access already used to deploy this container), not through the tunnel being checked:
+
+```bash
+openssl s_client -connect 127.0.0.1:4000 -servername <SECURITY_SERVER_FQDN_OR_IP> </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+```
+
+Compare that fingerprint, character for character, against the one your browser shows for the certificate before accepting it; only accept the warning once they match. Do not instruct other administrators to simply dismiss or ignore future certificate warnings on this same URL as a matter of habit; an unexpected change in the certificate after the first connection is itself a reason to stop and re-verify the fingerprint, not to click through again.
+
+**Docker's own port publishing is independent of your host firewall, and must be established before the containers start and verified again after, not assumed.** Docker manipulates `iptables`/`nftables` rules directly to implement the `ports:` mappings above, and on many hosts this takes effect regardless of `ufw`/`firewalld` rules configured through the normal OS firewall tooling; a port you believe is blocked at the OS firewall layer can still be reachable because Docker published it directly. Establish your Docker-aware network access restrictions (host firewall rules that account for Docker's own `iptables`/`nftables` behavior, not rules written as if Docker were not present) before running §11's `up -d` steps, not afterward as cleanup.
+
+After startup, verify what is actually exposed, from both sides:
+
+```bash
+docker port camdx-security-server
+sudo ss -tlnp | grep -E ':(4000|5500|5577|5588|8080|8443)\b'
+```
+
+Then test from **both** an authorized source network and an unauthorized one, not only one or the other: from a host on your authorized administration/monitoring network, confirm `4000`/`5588` are reachable (directly, or through the SSH tunnel above) and `5500`/`5577` (and `8080`/`8443` if used) are reachable as intended; separately, from a host on a network that should **not** have access, confirm the same ports are *not* reachable. A port that is unreachable from one arbitrary external host is not proof it is correctly restricted from every unauthorized network; testing only the authorized side, or only the unauthorized side, is not sufficient either. Do not rely on the Compose file's port-binding syntax alone as proof of what is actually exposed in production; verify it from both directions.
+
 ## 10. Secrets handling
 
 Never place real secrets directly in a committed compose file. Use two separate, `chmod 600`, git-ignored `.env` files:
@@ -250,7 +287,7 @@ Use single-quoted values (`KEY='value'`) in both `.env` files if a secret contai
 
 Run every command below from the deployment root, the directory that directly contains the `postgres/` and `security-server/` subdirectories.
 
-1. Complete §2 to §3 (host prerequisites, image pull and verification).
+1. Complete §2 to §4 (host prerequisites, image pull and verification, deployment directory and the two `compose.yaml` files created as §4 describes).
 2. Create `postgres/.env`, populate `POSTGRES_PASSWORD`, `chmod 600`.
 3. Create `security-server/.env`, populate `XROAD_DB_PWD`, `XROAD_ADMIN_USER`, `XROAD_ADMIN_PASSWORD`, `XROAD_TOKEN_PIN`, `chmod 600`. `XROAD_DB_PWD` must initially match `POSTGRES_PASSWORD`.
 4. Validate the PostgreSQL compose file's variable interpolation:
@@ -318,9 +355,9 @@ Do not assume persistence across recreation merely because restart or reboot suc
 
 ## 14. Continue
 
-**Deployment is complete. Member/CamDX registration is not.**
+**Deployment is complete. Member/CamDX registration is not, and neither is production acceptance.**
 
-Continue to [Initial Configuration](../initial-configuration.md) to connect this Security Server to your member identity and complete registration.
+Continue to [Initial Configuration](../initial-configuration.md) to connect this Security Server to your member identity and complete registration. Once registration is complete, complete the [Container Production Hardening Checklist](./production-hardening-checklist.md) before any production handoff.
 
 ## 15. Deployment failed?
 

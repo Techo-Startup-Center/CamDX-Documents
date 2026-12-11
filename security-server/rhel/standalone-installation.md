@@ -164,7 +164,9 @@ The output must show `Version: 7.8.3`, `Release: 1.el9`, from your configured Ca
 sudo dnf install --assumeno xroad-database-local xroad-securityserver
 ```
 
-This is the authoritative proof that the complete installation transaction resolves, not just one dependency: it prints the full transaction (every package that would be installed, including every BaseOS/AppStream/EPEL dependency), then aborts without making any change; a nonzero exit code here is expected. **Read the printed transaction itself; a nonzero exit code alone is not the check.** `xroad-database-local` and `xroad-securityserver` pull in several other `xroad-*` packages (for example `xroad-base`, `xroad-proxy`, and any `xroad-addon-*` packages this deployment needs); `dnf info` above only confirmed one of them. Scan the printed "Installing:"/"Installing dependencies:" list and confirm every `xroad-*` entry shows version `7.8.3` and a repository column naming your configured CamDX repository, not a stale or unexpected source; a transitively-pulled package resolving from the wrong repository or version would not necessarily produce a nonzero exit code or an error message, since the transaction can still resolve successfully against the wrong source. If `dnf` instead reports a dependency error before reaching the transaction summary, stop and recheck §3 (§3.0's BaseOS/AppStream signal and §3.2's EPEL/`crudini` confirmation were early signals only; this is the real test).
+This is the authoritative proof that the complete installation transaction resolves, not just one dependency: `--assumeno` prints the full transaction (every package that would be installed, including every BaseOS/AppStream/EPEL dependency), then cancels it without making any change. **A nonzero exit code here is expected, but it is not by itself proof that dependency resolution succeeded.** `dnf` exits nonzero both when `--assumeno` cancels a transaction it successfully resolved, and when it hits a genuine dependency error before ever reaching a transaction summary; the exit code alone does not distinguish these two outcomes. The actual requirement is both of the following together, not either alone: a real "Installing:"/"Installing dependencies:" transaction summary is printed (not an error in its place), **and** the command then reports the expected cancellation (`Operation aborted` or equivalent, since you answered no). **STOP** on a dependency-resolution error reported before any transaction summary appears; do not treat that nonzero exit the same as a successfully previewed-then-cancelled transaction.
+
+Once a valid transaction summary has printed, read it; a nonzero exit code alone is not the check. `xroad-database-local` and `xroad-securityserver` pull in several other `xroad-*` packages (for example `xroad-base`, `xroad-proxy`, and any `xroad-addon-*` packages this deployment needs); `dnf info` above only confirmed one of them. Scan the printed transaction summary and confirm every `xroad-*` entry shows version `7.8.3`, release `1.el9` (the full `7.8.3-1.el9` approved version, not version alone), and a repository column naming your configured CamDX repository, not a stale or unexpected source; a transitively-pulled package resolving from the wrong repository or version would not necessarily produce a nonzero exit code or an error message, since the transaction can still resolve successfully against the wrong source. If `dnf` instead reports a dependency error before reaching the transaction summary, stop and recheck §3 (§3.0's BaseOS/AppStream signal and §3.2's EPEL/`crudini` confirmation were early signals only; this is the real test).
 
 ## 5. Install
 
@@ -197,7 +199,19 @@ If you create or add an administrator account after `xroad-proxy-ui-api` is alre
 sudo systemctl restart xroad-proxy-ui-api
 ```
 
-Local Operational Monitoring (the default, standard standalone configuration):
+Local Operational Monitoring (the default, standard standalone configuration). Confirm its version and provenance first, the same way §4 did for the core packages; this package is installed separately and was not covered by that earlier transaction preview:
+
+```bash
+dnf info xroad-addon-opmonitoring
+```
+
+Expected result: `Version: 7.8.3`, `Release: 1.el9`, from your configured CamDX repository. **STOP** if the candidate does not resolve to `7.8.3-1.el9` from that repository; resolve the same way §4 describes (check for a stale/conflicting repository entry, `sudo dnf clean all && sudo dnf makecache`, re-check) before continuing.
+
+```bash
+sudo dnf install --assumeno xroad-addon-opmonitoring
+```
+
+**A nonzero exit code here is expected, but it is not by itself proof that dependency resolution succeeded** (the same distinction §4 makes for the core packages): require both a valid transaction summary and the expected cancellation together, not either alone, and **STOP** on a dependency-resolution error reported before any summary appears. Once a valid summary has printed, read it: confirm `xroad-addon-opmonitoring` itself, and any further `xroad-*` dependency it pulls in, show version `7.8.3`, release `1.el9` (the full `7.8.3-1.el9` approved version), from your configured CamDX repository.
 
 ```bash
 sudo dnf install xroad-addon-opmonitoring
