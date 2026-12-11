@@ -4,6 +4,8 @@ Symptoms specific to a replicated native HA pair ([Ubuntu HA](../ubuntu/high-ava
 
 Before changing anything, identify which node (primary or secondary) is affected, and which phase of the installation guide you were on or are operating after. No step below performs a destructive database action, an automatic promotion, or a blanket SELinux/firewall disable; where a repair requires one of those, this document says to stop and escalate instead.
 
+**Secret-safe `db.properties` diagnostics, used throughout this page.** Several checks below read `/etc/xroad/db.properties`/`.pre-ha` for only the `serverconf.hibernate.connection.url`/`.username` properties, anchored to the start of the line (`grep -E '^serverconf\.hibernate\.connection\.(url|username)'`), never a bare `grep serverconf`: every property for this database shares that prefix, including `...password`, so an unanchored or unscoped pattern can also match and print the password in plain text. **The `url` property itself can also carry a credential.** CamDX's default `url` value (`jdbc:postgresql://host:port/db`) carries none, but JDBC syntax allows embedding one directly (for example `jdbc:postgresql://user:password@host:port/db`, or a `?password=...` query parameter); if this deployment's `url` has been customized that way, printing it exposes that credential exactly as printing `password` would. Confirm with your own organization whether `url` has been customized before printing it; if it has, redact the credential portion first (for example `sed -E 's#://[^@]*@#://[REDACTED]@#'` on the `grep` output) rather than printing it as-is.
+
 ## PostgreSQL secondary not streaming / `pg_stat_replication` empty
 
 **Check:** on the primary, `sudo -u postgres psql -p 5433 -c "select * from pg_stat_replication;"`. On the secondary, `sudo -u postgres psql -p 5433 -c "select pg_is_in_recovery();"` and the PostgreSQL log for the `serverconf` instance (`/var/log/postgresql/postgresql-<PG_MAJOR>-serverconf.log` on Ubuntu, `journalctl -u postgresql-serverconf` on RHEL).
@@ -13,6 +15,23 @@ Before changing anything, identify which node (primary or secondary) is affected
 **Safe remediation:** confirm `primary_conninfo` on the secondary points at the correct `<PRIMARY_IP>` and port `5433`, with `user=xroad_replica_secondary` (the fixed replication role name; see HA Deployment Profile §3), and references `/etc/xroad/postgresql/server.crt`/`server.key`/`ca.crt` (the local filenames are identical on both nodes; only the content differs); confirm the secondary's certificate files exist and are readable by `postgres` (`ls -l /etc/xroad/postgresql/`); confirm `pg_hba.conf` on the primary has the exact `hostssl replication xroad_replica_secondary <SECONDARY_SOURCE_CIDR> cert` line, using the recorded source CIDR, not necessarily the secondary's raw private IP; restart the secondary's `serverconf` instance (`sudo pg_ctlcluster <PG_MAJOR> serverconf restart` on Ubuntu, `sudo systemctl restart postgresql-serverconf` on RHEL) after any configuration fix.
 
 **When to STOP:** if the log shows an authentication or certificate error you cannot resolve from the installation guide's Phase 5/6/8 steps, or if you are tempted to recreate the replication role with a different name or a password-based method instead of fixing the certificate: do not improvise an alternate role name or authentication method; confirm the certificate CN is exactly `xroad_replica_secondary`, matching the role, instead.
+
+## `serverconf` restore fails because role `serverconf_admin` does not exist
+
+**Check:** the exact error from Phase 7's `pg_dump | psql -v ON_ERROR_STOP=1` pipeline; a missing-role error naming `serverconf_admin` means the dedicated instance's Phase 6 role setup is incomplete.
+
+**Expected result:** Phase 6 creates both `serverconf` and `serverconf_admin` as login roles on the dedicated instance (port `5433`) before Phase 7 ever runs; the restore should not reach this error on a correctly completed Phase 6.
+
+**Safe remediation:** confirm whether `serverconf_admin` actually exists and can log in:
+
+```bash
+sudo -u postgres psql -p 5433 -Atc \
+  "SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN ('serverconf','serverconf_admin') ORDER BY rolname;"
+```
+
+If `serverconf_admin` is missing or `rolcanlogin` is not `t`, return to Phase 6 and complete its `serverconf_admin` creation step exactly as documented, reading the existing `serverconf.database.admin_password` value from root-protected `/etc/xroad.properties` and entering it interactively at the `\password serverconf_admin` prompt; do not invent a new password or record this one anywhere outside your organization's approved secret storage. Then, before retrying the restore, reset the Phase 7 target to a known-clean state with that phase's own guarded reset (terminate backends, `DROP DATABASE IF EXISTS serverconf`, `CREATE DATABASE serverconf OWNER serverconf`) rather than repeating the restore on top of a database a prior failed attempt may have partially populated.
+
+**When to STOP:** do not repeat the restore attempt a second time on a database you have not reset first; a failed restore may have partially populated the target, and layering another attempt on top of that risks a database that is neither cleanly empty nor a complete copy. If the reset-then-retry sequence above still fails with the same role error, capture the exact error text and the `pg_roles` query output and escalate rather than guessing at a different role name or authentication method.
 
 ## `pg_basebackup` TLS failure
 
@@ -36,7 +55,18 @@ Before changing anything, identify which node (primary or secondary) is affected
 
 ## Secondary cannot SSH to primary
 
-**Check:** `sudo -u xroad ssh -i /home/xroad/.ssh/id_xroad_sync xroad-slave@<PRIMARY_IP> "echo connection-ok"` from the secondary, and `/home/xroad-slave/.ssh/authorized_keys` on the primary.
+**Check:** from the secondary, reproduce the exact Phase 11 connection test, with the same pinned `known_hosts` file and strict checking the scheduled sync service itself uses:
+
+```bash
+sudo -u xroad ssh \
+  -i /home/xroad/.ssh/id_xroad_sync \
+  -o UserKnownHostsFile=/home/xroad/.ssh/known_hosts \
+  -o StrictHostKeyChecking=yes \
+  xroad-slave@<PRIMARY_IP> \
+  "echo connection-ok"
+```
+
+Also check `/home/xroad-slave/.ssh/authorized_keys` on the primary, and confirm `/etc/systemd/system/xroad-sync.service` (Phase 12) and the Phase 19 bootstrap command both reference the same `-o UserKnownHostsFile=/home/xroad/.ssh/known_hosts -o StrictHostKeyChecking=yes` options; a sync failure can result from this options mismatch even when a manual, unpinned `ssh` connection happens to succeed.
 
 **Expected result:** `connection-ok` printed, no password prompt, no host-key prompt (the host key should already be trusted via the verified `known_hosts` entry from Phase 11).
 
@@ -91,13 +121,38 @@ Expected result: the role value matches what you intended; ownership `xroad:xroa
 
 **When to STOP:** if both nodes show `type=master` (or both `type=slave`) and you are not certain which one is actually serving as the registered primary, do not guess; confirm against `serverconf`'s actual write/replication direction (above) before correcting either file.
 
+## Secondary's `db.properties.pre-ha` rollback copy overwritten by sync
+
+**Check:** on the secondary, confirm `/etc/xroad/db.properties.pre-ha` still reflects its own node-local pre-HA content, not a copy introduced by sync, using secret-safe evidence only. Do not `diff` the two files directly: `db.properties` contains password properties, and a raw `diff` can expose them in your terminal, scrollback, or escalation log.
+
+```bash
+sudo test -f /etc/xroad/db.properties.pre-ha &&
+sudo stat -c '%U:%G %a %y %n' /etc/xroad/db.properties.pre-ha
+
+sudo grep -E \
+  '^serverconf\.hibernate\.connection\.(url|username)' \
+  /etc/xroad/db.properties.pre-ha
+
+sudo grep -E \
+  '^serverconf\.hibernate\.connection\.(url|username)' \
+  /etc/xroad/db.properties
+```
+
+Neither `grep` command above ever matches a `*.password` property; do not add a broader pattern that would. Then confirm the current exclusion list actually excludes this file: `sudo systemctl cat xroad-sync.service | grep -- '--exclude'` on the secondary.
+
+**Expected result:** `db.properties.pre-ha` is excluded from both the scheduled sync (`xroad-sync.service`, Phase 12) and the one-time bootstrap sync (Phase 19), exactly like `db.properties` itself; its `url`/`username` lines, and its file timestamp/ownership, are consistent with the secondary's own pre-HA state, not with a value freshly written by a sync.
+
+**Safe remediation:** confirm the validated exclusion list in both `xroad-sync.service`'s `ExecStart` and the Phase 19 bootstrap command includes `--exclude db.properties.pre-ha` alongside `--exclude db.properties`; add it if missing, exactly as those phases document it, and re-run `sudo systemctl daemon-reload` after editing the unit file. If `db.properties.pre-ha` was already overwritten by a sync that ran before this exclusion was in place, you have lost the original rollback copy; do not attempt to reconstruct it from the primary's `db.properties.pre-ha` (the two nodes' pre-HA states were never guaranteed identical). Treat this as a gap in your rollback evidence for this node and record it with your deployment records; it is not itself a reason to redo Phase 10.
+
+**When to STOP:** never restore `db.properties` on the secondary from this file once you are uncertain whether it still holds the node's own original pre-HA content; confirm its provenance (the secret-safe checks above, or your own change-management record of when it was last genuinely written) before relying on it for any rollback action. Never run a raw `diff` or `cat` against `db.properties`/`db.properties.pre-ha` to establish provenance; both files contain password properties.
+
 ## Secondary's `db.properties` still points at the wrong database
 
-**Check:** `grep serverconf /etc/xroad/db.properties` on the secondary.
+**Check:** `grep -E '^serverconf\.hibernate\.connection\.(url|username)' /etc/xroad/db.properties` on the secondary (see the secret-safe diagnostics note at the top of this page before printing the `url` value).
 
 **Expected result:** `serverconf.hibernate.connection.url` points at `127.0.0.1:5433`, not `127.0.0.1:5432`. A fresh standalone installation does not set this automatically; it is a required, explicit step (installation guide Phase 10), easy to miss.
 
-**Safe remediation:** back up (`sudo cp -a /etc/xroad/db.properties /etc/xroad/db.properties.pre-ha` if not already done) and edit `/etc/xroad/db.properties` on the secondary directly with `sudoedit` (it is excluded from `rsync`, so this is always a manual, node-local edit); set the `serverconf` URL/username/password to match the primary's dedicated instance exactly, including the identical password: the `serverconf` role's password is physically replicated from the primary, so a locally-chosen different password will not authenticate. Leave the `messagelog` stanza untouched; it stays node-local permanently. Verify with `grep -E 'serverconf\.hibernate\.connection\.(url|username)' /etc/xroad/db.properties`, which never prints the password.
+**Safe remediation:** back up (`sudo cp -a /etc/xroad/db.properties /etc/xroad/db.properties.pre-ha` if not already done) and edit `/etc/xroad/db.properties` on the secondary directly with `sudoedit` (it is excluded from `rsync`, so this is always a manual, node-local edit); set the `serverconf` URL/username/password to match the primary's dedicated instance exactly, including the identical password: the `serverconf` role's password is physically replicated from the primary, so a locally-chosen different password will not authenticate. Leave the `messagelog` stanza untouched; it stays node-local permanently. Verify with `grep -E '^serverconf\.hibernate\.connection\.(url|username)' /etc/xroad/db.properties`, which never prints the password (but see the top-of-page note if this deployment's `url` has been customized to embed one).
 
 **When to STOP:** never attempt to "fix" this by synchronizing `db.properties` with `rsync`; each node's copy must independently point at its own local view of the replicated instance.
 
@@ -120,6 +175,16 @@ Expected result: the role value matches what you intended; ownership `xroad:xroa
 **Safe remediation:** confirm the **one-time bootstrap** `rsync` (run manually, once, after Initial Configuration on the primary) did not exclude `/globalconf`. This is different from the **ongoing scheduled** `xroad-sync.service`, which always excludes `/globalconf` by design, so that it does not fight with the secondary's own `confclient`. If the bootstrap step was skipped or run with the wrong exclusion list, **repeat the exact Phase 19 one-time bootstrap command** for your platform ([Ubuntu HA Phase 19](../ubuntu/high-availability-installation.md), [RHEL HA Phase 19](../rhel/high-availability-installation.md)) verbatim, with its documented exclusion list exactly as that phase states it. Do not paraphrase or reconstruct this `rsync --delete` command here: it is a destructive, deletion-capable command, and repeating an approximation of it from memory risks a different exclusion list (and therefore different deleted/overwritten files) than the one that phase actually validated.
 
 **When to STOP:** never open the secondary's own Admin UI first-time setup sequence or tell it to independently import the CamDX configuration anchor as a way to "fix" this; that would initialize it as a separate logical Security Server, which this architecture does not use.
+
+## `xroad-proxy` is active but port `5588` temporarily refuses connections
+
+**Check:** `systemctl is-active xroad-proxy` reports `active`, but `curl -i http://127.0.0.1:5588/` returns a connection refusal rather than an HTTP response, immediately after a service restart (Phase 27) or an OS reboot (Phase 27).
+
+**Expected result:** this is expected, bounded, transient behavior: `systemctl` reports the process as `active` as soon as it starts, but the health check's underlying Java listener on TCP `5588` can take a short additional time to begin accepting connections. It is not itself a fault.
+
+**Safe remediation:** use Phase 27's bounded readiness loop (the `HEALTH_LISTENER_READY` retry block, run after every service restart and after every OS reboot) instead of a single, immediate `curl`. Within that bounded window, a connection refusal simply means "not yet ready, keep retrying"; it is not a STOP condition by itself. Once the loop reports the listener reachable, interpret the actual HTTP response it printed using the normal health-check contract: `200` is healthy. If the listener returns HTTP 500 because the software token is locked, the listener itself is ready. This is expected after an OS reboot under the manual-login model and may also occur after other token-state events. Log the token in (Phase 21's method) and retry. Any other `500` reason is resolved via the specific failure the response body names.
+
+**When to STOP:** if the bounded readiness loop completes all its attempts without the listener ever becoming reachable, **STOP**: keep the node out of load-balancer rotation, capture the loop's full output, and escalate. Do not respond to this by repeating blind, unbounded `systemctl restart` attempts on your own judgment; a listener that never becomes reachable within the bounded window indicates a problem the restart loop itself cannot resolve, and repeated restarts risk masking the actual cause.
 
 ## Health endpoint returns `500`
 

@@ -107,7 +107,7 @@ Use the same validated installer as a standalone deployment, on **each** clean n
 
 ```bash
 cd security-server/scripts
-sudo ./install-ubuntu.sh
+sudo bash ./install-ubuntu.sh
 ```
 
 See [Ubuntu Standalone Installation](./standalone-installation.md) §2 for what the script does; it installs local Operational Monitoring automatically as part of the standard install, on both nodes. **Do not run Initial Configuration yet** on either node. The script asks for (or accepts via `--admin-user`) the X-Road Admin UI account name for that node; record the name you actually used for the primary and the secondary as `<PRIMARY_ADMIN_USER>` and `<SECONDARY_ADMIN_USER>` in your HA Deployment Profile §2 now. **This account is for the Admin UI only; it does not grant `sudo`.** Separately, confirm (or arrange with your organization) the existing, SSH/`sudo`-capable operating-system account on each node and record it as `<PRIMARY_OS_ADMIN_USER>`/`<SECONDARY_OS_ADMIN_USER>` in the same profile section; this is the account Phase 5 and Phase 11 actually use for every privileged command.
@@ -120,23 +120,43 @@ sudo ./camdx-ss-check
 
 Expect `Summary: PASS=... WARN=0 FAIL=0 SKIP=...` and `READY FOR INITIAL CONFIGURATION` on both nodes. No warning is expected at this point. If either node reports `ACTION REQUIRED`, resolve every listed `FAIL` before continuing to Phase 3.
 
-## Phase 3 - Stop X-Road services for HA conversion
+## Phase 3 - Stop and mask X-Road services for HA conversion
 
-On **both** nodes, stop the application-level X-Road services before changing anything under `/etc/xroad`:
-
-```bash
-sudo systemctl stop xroad-proxy xroad-proxy-ui-api xroad-confclient xroad-signer xroad-monitor xroad-addon-messagelog
-```
-
-Leave running: `xroad-base` (a one-shot unit; there is nothing to stop), the local PostgreSQL instance installed by `xroad-database-local` (you need it running to read from it in Phase 7), and `xroad-opmonitor` (already installed in Phase 2, independent of `serverconf`, left running on both nodes throughout this procedure).
-
-Confirm the stop took effect:
+On **both** nodes, stop and mask the application-level X-Road services before changing anything under `/etc/xroad`. A stop alone is not durable: package maintenance activity or an unrelated restart can bring a merely-stopped service back during this procedure, so mask it as well:
 
 ```bash
-systemctl is-active xroad-proxy xroad-proxy-ui-api xroad-confclient xroad-signer xroad-monitor xroad-addon-messagelog
+sudo systemctl mask --now \
+  xroad-confclient \
+  xroad-signer \
+  xroad-proxy \
+  xroad-proxy-ui-api \
+  xroad-monitor \
+  xroad-addon-messagelog
 ```
 
-Expect `inactive` for each.
+Leave running, and never mask: `xroad-base` (a one-shot unit; there is nothing to stop), the local PostgreSQL instance installed by `xroad-database-local` (you need it running to read from it in Phase 7), and `xroad-opmonitor` (already installed in Phase 2, independent of `serverconf`, left running on both nodes throughout this procedure).
+
+Confirm both the enablement state and the running state took effect:
+
+```bash
+systemctl is-enabled \
+  xroad-confclient \
+  xroad-signer \
+  xroad-proxy \
+  xroad-proxy-ui-api \
+  xroad-monitor \
+  xroad-addon-messagelog
+
+systemctl is-active \
+  xroad-confclient \
+  xroad-signer \
+  xroad-proxy \
+  xroad-proxy-ui-api \
+  xroad-monitor \
+  xroad-addon-messagelog
+```
+
+Expect `masked` for each from the first command and `inactive` for each from the second. These six services stay masked until Phase 17 unmasks them on the primary and Phase 20 unmasks them on the secondary.
 
 ## Phase 4 - Confirm both nodes resolve to the same PostgreSQL major version
 
@@ -359,6 +379,53 @@ unset GENERATED_PW
 
 Copy the printed password immediately into your organization's approved secret storage; do not record it in the HA Deployment Profile or any other plain-text file. You need this exact value twice: once for the primary's `db.properties` in Phase 7, and again for the secondary's `db.properties` in Phase 10: the role is physically replicated, so both nodes must use the identical password. The replication role itself needs no password: `cert` authentication in `pg_hba.conf` matches on certificate CN.
 
+**Also create the standard `serverconf_admin` role now; Phase 7's restore of the original `serverconf` database into this instance fails without it.** A standalone X-Road installation already stores this administrator credential, generated at install time, in root-protected `/etc/xroad.properties` as `serverconf.database.admin_password`. Retrieve the existing `serverconf.database.admin_password` from the **primary** node's own root-protected `/etc/xroad.properties` using your organization's approved secret-handling process. Do not output the value to stdout, shell history, logs, or the HA Deployment Profile.
+
+**This step is performed once, on the primary only; do not repeat it on the secondary, and do not assume the secondary's own `/etc/xroad.properties` has the same `serverconf.database.admin_password` value.** Each node's original standalone installation independently generated its own value for this property; the primary's and secondary's values are not expected to match. The `serverconf_admin` role and its password, as created here, exist only on this dedicated instance; Phase 8's base backup carries the actual PostgreSQL role and its password to the secondary automatically (roles and their credentials are cluster-global database state, replicated along with everything else), not through any independent `CREATE ROLE` step on the secondary.
+
+**This is not the same thing as the secondary's own `/etc/xroad.properties` file being correct or current.** Replication is internal to PostgreSQL; it never updates the secondary's local `/etc/xroad.properties`, which remains whatever its own original standalone installation wrote and is not touched by this procedure. The two can genuinely diverge: the replicated database role's actual password is the value set here on the primary, while the secondary's own `/etc/xroad.properties` still names its own original, different value for the same property. This divergence does not affect anything in this guide's own procedure, since nothing here authenticates as `serverconf_admin` using the secondary's local file. It becomes directly relevant, and must be verified first, before any future maintenance operation that authenticates as `serverconf_admin` locally on the secondary, and before any procedure that promotes the secondary to the primary role: confirm, against the accepted package implementation's own use of this property, that the node now acting as primary has an `/etc/xroad.properties` whose `serverconf.database.admin_password` actually matches the database role's real, current password, using your organization's approved secret-handling process, before relying on it. Do not copy the primary's entire `/etc/xroad.properties` file to the secondary as a shortcut (it holds other node-specific secrets this does not need to expose), and do not invent an automated credential-synchronization mechanism between the two files; this is a manual verification step, not a new sync procedure.
+
+Open an interactive `psql` session against the dedicated instance:
+
+```bash
+sudo -u postgres psql -p 5433
+```
+
+At the `psql` prompt, create the role and set its password interactively, entering the exact `serverconf.database.admin_password` value twice when prompted:
+
+```text
+CREATE ROLE serverconf_admin WITH LOGIN;
+\password serverconf_admin
+```
+
+```text
+\q
+```
+
+Verify both roles exist and can log in, without displaying either password:
+
+```bash
+sudo -u postgres psql -p 5433 -Atc \
+  "SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN ('serverconf','serverconf_admin') ORDER BY rolname;"
+```
+
+Expected result:
+
+```text
+serverconf|t
+serverconf_admin|t
+```
+
+**STOP** if `serverconf_admin` does not appear, or `rolcanlogin` is not `t` for either row; resolve this before Phase 7, since Phase 7's restore of the original `serverconf` database depends on this role already existing. See [HA Troubleshooting](../troubleshooting/high-availability.md) if the role still does not satisfy the restore.
+
+**Role existence and login alone are not sufficient.** The package's own installer (`setup_serverconf_db.sh`) also grants `serverconf_admin` database-level `CREATE`, `TEMPORARY`, and `CONNECT`, and makes it the owner of the `serverconf` schema (`CREATE SCHEMA serverconf AUTHORIZATION serverconf_admin`): ownership the `separate-admin-user` Liquibase changeset depends on every time it runs (`runAlways="true"`), since it grants/revokes privileges on every table in that schema and only the schema's effective owner (or a superuser) can do that. Grant the database-level privileges now, on this dedicated instance, matching the real installer exactly:
+
+```bash
+sudo -u postgres psql -p 5433 -c "GRANT CREATE,TEMPORARY,CONNECT ON DATABASE serverconf TO serverconf_admin;"
+```
+
+The schema itself does not exist on this dedicated instance yet; it is created by Phase 7's restore, which also carries over the original schema's ownership from the source database. **Verify that ownership explicitly in Phase 7 below; do not assume the restore reproduced it correctly.**
+
 Restart the `serverconf` cluster to apply the configuration changes:
 
 ```bash
@@ -413,10 +480,17 @@ Copy `serverconf` into the new dedicated instance. Make the restore side stop on
 ```bash
 set -o pipefail
 sudo -u postgres pg_dump -p 5432 serverconf | sudo -u postgres psql -v ON_ERROR_STOP=1 -p 5433 serverconf
-echo "pg_dump|psql pipeline exit status: $?"
+pipe_status=("${PIPESTATUS[@]}")
+echo "pg_dump exit status: ${pipe_status[0]}"
+echo "psql (restore) exit status: ${pipe_status[1]}"
+if [ "${pipe_status[0]}" -eq 0 ] && [ "${pipe_status[1]}" -eq 0 ]; then
+  echo "RESTORE OK: both pg_dump and psql exited 0"
+else
+  echo "RESTORE FAILED: pg_dump exit=${pipe_status[0]} psql exit=${pipe_status[1]} - at least one is nonzero"
+fi
 ```
 
-Expected result: exit status `0`. **STOP** if the printed exit status is nonzero. A failed restore may have partially populated the target database; do not assume it is still empty, and do not simply repeat the copy on top of it. Before any retry, return the target to a known-clean state with this guarded reset, which only touches the `serverconf` database you created in Phase 6 (nothing else yet depends on it, since `db.properties` is not repointed until later in this same phase):
+Check `${pipe_status[0]}` and `${pipe_status[1]}` individually, not only the pipeline's own aggregate exit status: `pipefail` makes the pipeline's exit status reflect whichever command failed, but it is still a single combined value, and a `pg_dump` that fails partway through can in principle leave `psql` reading a truncated-but-locally-parseable stream that itself exits `0`. Checking both `PIPESTATUS` entries explicitly closes that gap. **Do not instead echo `$?` after the two status lines above have already printed**: by that point `$?` reflects the preceding `echo` command's own exit status (always `0` on success), not the pipeline's, which silently reports success regardless of what `pg_dump`/`psql` actually did. Require both `pipe_status[0]` and `pipe_status[1]` to be exactly `0`, as the explicit check above does; this is the gate, not a single combined status. **STOP** if "RESTORE FAILED" prints. A failed restore may have partially populated the target database; do not assume it is still empty, and do not simply repeat the copy on top of it. Before any retry, return the target to a known-clean state with this guarded reset, which only touches the `serverconf` database you created in Phase 6 (nothing else yet depends on it, since `db.properties` is not repointed until later in this same phase):
 
 ```bash
 sudo -u postgres psql -p 5433 -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'serverconf' AND pid <> pg_backend_pid();"
@@ -424,16 +498,33 @@ sudo -u postgres psql -p 5433 -c "DROP DATABASE IF EXISTS serverconf;"
 sudo -u postgres psql -p 5433 -c "CREATE DATABASE serverconf OWNER serverconf;"
 ```
 
-Only after this reset succeeds, repeat the `pg_dump | psql -v ON_ERROR_STOP=1` command above once. **STOP and escalate** if it fails a second time; do not retry in a loop or investigate further on your own past this point.
-
-**The strict restore's `0` exit status above (`ON_ERROR_STOP=1`) is the primary copy-integrity gate; it already means every statement in the dump applied.** As a supplementary sanity check only, not a substitute for that gate, compare a row count between source and target for `databasechangelog`, the Liquibase migration-bookkeeping table that is guaranteed present in every `serverconf` database regardless of whether any member/client has been configured yet (at this point in the procedure, before Initial Configuration, business tables such as `client` or `service` may still legitimately be empty on a fresh install, which would make a count comparison on them pass vacuously without proving anything; `databasechangelog` always has one row per applied schema migration, so its count is both guaranteed nonzero and a genuine indicator that the whole database, including its full schema history, copied completely):
+**`DROP DATABASE` discards every database-level privilege that was granted on the dropped database, including Phase 6's `GRANT CREATE,TEMPORARY,CONNECT ON DATABASE serverconf TO serverconf_admin`.** The fresh `CREATE DATABASE serverconf OWNER serverconf` above starts with default privileges only; `serverconf_admin` does not automatically get that grant back just because the database has the same name as before. Re-apply it now, before retrying the restore, exactly as Phase 6 did:
 
 ```bash
-sudo -u postgres psql -p 5432 -Atc "select count(*) from databasechangelog;" serverconf
-sudo -u postgres psql -p 5433 -Atc "select count(*) from databasechangelog;" serverconf
+sudo -u postgres psql -p 5433 -c "GRANT CREATE,TEMPORARY,CONNECT ON DATABASE serverconf TO serverconf_admin;"
+```
+
+Only after this reset and re-grant succeed, repeat the `pg_dump | psql -v ON_ERROR_STOP=1` command above once. **STOP and escalate** if it fails a second time; do not retry in a loop or investigate further on your own past this point. This re-grant does not need to be repeated again after a successful restore: it is only required here because the guarded reset's `DROP DATABASE` discarded the original one, and the retry that follows depends on it being present again before `serverconf_admin` can act as the schema's effective owner.
+
+**The strict restore's `0` exit status above (`ON_ERROR_STOP=1`) is the primary copy-integrity gate; it already means every statement in the dump applied.** As a supplementary sanity check only, not a substitute for that gate, compare a row count between source and target for `serverconf.databasechangelog`, the Liquibase migration-bookkeeping table that is guaranteed present in every `serverconf` database regardless of whether any member/client has been configured yet (at this point in the procedure, before Initial Configuration, business tables such as `client` or `service` may still legitimately be empty on a fresh install, which would make a count comparison on them pass vacuously without proving anything; `serverconf.databasechangelog` always has one row per applied schema migration, so its count is both guaranteed nonzero and a genuine indicator that the whole database, including its full schema history, copied completely). Schema-qualify the table name; it lives in the `serverconf` schema, not the default search path:
+
+```bash
+sudo -u postgres psql -p 5432 -Atc "select count(*) from serverconf.databasechangelog;" serverconf
+sudo -u postgres psql -p 5433 -Atc "select count(*) from serverconf.databasechangelog;" serverconf
 ```
 
 Expected result: the two counts match. **STOP** if they do not, even though the restore reported success; do not proceed to repoint `db.properties` until you understand why, since this would indicate a tool or environment problem beyond what the exit status alone can catch.
+
+**Verify the restored schema's ownership explicitly; do not assume the restore reproduced it.** `pg_dump`'s default output includes the ownership of each object it dumps, but confirming this directly is the only way to know the `serverconf_admin` grants from Phase 6 actually took effect for the schema the restore just created, rather than relying on an assumption about `pg_dump`'s behavior:
+
+```bash
+sudo -u postgres psql -p 5433 -d serverconf -Atc \
+  "SELECT nspname, nspowner::regrole FROM pg_namespace WHERE nspname = 'serverconf';"
+```
+
+**Connect explicitly to the `serverconf` database with `-d serverconf`; do not omit it.** `pg_namespace` is a per-database catalog, and `sudo -u postgres psql -p 5433` without `-d` connects to whatever default database the `postgres` role resolves to on this instance (typically the administrative `postgres` database), not to `serverconf`. Without `-d serverconf`, this query silently checks the wrong database's schemas and either returns nothing or, in principle, a coincidentally-named but unrelated result, rather than actually verifying this restore's own output.
+
+Expected result: `serverconf|serverconf_admin`. **STOP** if the owner is `serverconf` (or anything other than `serverconf_admin`); the `separate-admin-user` Liquibase changeset (which re-runs on every Liquibase invocation) will fail to grant/revoke the per-table privileges it depends on until this is corrected. Do not proceed to Phase 8 or repoint `db.properties` with an incorrectly-owned schema. If the owner is wrong, reset the target database (the guarded reset above) and confirm Phase 6's `GRANT ... TO serverconf_admin` was actually applied before retrying the restore; do not attempt to fix ownership with an ad hoc `ALTER SCHEMA ... OWNER TO` as a substitute for finding why the restore did not carry it over correctly.
 
 Back up and repoint `/etc/xroad/db.properties` on the **primary**:
 
@@ -453,10 +544,10 @@ serverconf.hibernate.connection.password = <the password generated in Phase 6>
 Verify the change without printing the password:
 
 ```bash
-grep -E 'serverconf\.hibernate\.connection\.(url|username)|messagelog\.hibernate\.connection\.url' /etc/xroad/db.properties
+grep -E '^(serverconf|messagelog)\.hibernate\.connection\.(url|username)' /etc/xroad/db.properties
 ```
 
-Expected result: `serverconf.hibernate.connection.url` shows `127.0.0.1:5433`; `serverconf.hibernate.connection.username` shows `serverconf`; the `messagelog` URL line is unchanged (still port `5432`). This command never prints `serverconf.hibernate.connection.password`; do not add a line that would.
+Expected result: `serverconf.hibernate.connection.url` shows `127.0.0.1:5433`; `serverconf.hibernate.connection.username` shows `serverconf`; the `messagelog` URL line is unchanged (still port `5432`). This command never prints `serverconf.hibernate.connection.password`; do not add a line that would. If this deployment's `url` value has been customized to embed a credential directly (JDBC syntax permits this, e.g. `jdbc:postgresql://user:password@host:port/db`), treat the printed `url` line itself as sensitive and redact it before sharing this output; CamDX's own default `url` format carries no such credential.
 
 **Do not delete the original `serverconf` database on port 5432 yet.** Keep it until replication to the secondary is confirmed healthy (Phase 9) and you have completed Phase 28's acceptance checklist; its final disposition (keep as rollback material, not delete) is covered explicitly in Phase 29. `messagelog` stays on the node-local default instance permanently; it is never moved. Port `5432` is the original rollback copy; port `5433` is the new authoritative primary `serverconf` instance this HA pair uses going forward.
 
@@ -496,8 +587,13 @@ case "$SERVERCONF_DATA_DIR" in
 esac
 sudo test -d "$SERVERCONF_DATA_DIR" || { echo "STOP: $SERVERCONF_DATA_DIR does not exist." >&2; exit 1; }
 
-sudo -u postgres find "$SERVERCONF_DATA_DIR" -mindepth 1 -delete
+(
+  cd /
+  sudo -u postgres find "$SERVERCONF_DATA_DIR" -mindepth 1 -delete
+)
 ```
+
+Run this from `/`, not from an arbitrary administrator's home directory: `sudo -u postgres find ...` inherits the shell's current working directory, and a directory the `postgres` account cannot itself access (such as another account's home directory) can cause the command to fail for a reason unrelated to the data directory itself.
 
 Take the base backup from the primary, authenticating with the secondary's own replication certificate (the primary's `pg_hba.conf` requires `cert` authentication, so a plain `pg_basebackup` without these variables will fail; do not fall back to a password):
 
@@ -552,6 +648,10 @@ sudo -u postgres psql -p 5433 -c "SHOW primary_conninfo;"
 
 Expected result: `pg_is_in_recovery()` = `t`; `hot_standby` = `on`; `primary_conninfo` shows the host/port/user you set. Full replication-stream verification continues in Phase 9.
 
+**The base backup above already carries over `serverconf_admin`, `serverconf`, and both of their passwords exactly as Phase 6 set them on the primary; this is why this phase never asks for or creates anything using the secondary's own credentials.** PostgreSQL roles, and the passwords attached to them, are cluster-global state and replicate along with everything else in the base backup and the ongoing WAL stream. Do not separately run Phase 6's `CREATE ROLE`/`GRANT` steps on the secondary; a standby instance rejects write statements like `CREATE ROLE` in any case, and doing so would not be reproducing Phase 6's intent, only attempting (and failing) to duplicate state that already arrived automatically.
+
+**The replicated database role is not the same thing as the secondary's own `/etc/xroad.properties` file.** The secondary's own original, pre-HA `serverconf.database.admin_password` value (if you still have it recorded from before this procedure) is not updated by this base backup or by replication generally; it continues to reflect whatever this node's own standalone installation originally wrote, which is not expected to match the password Phase 6 actually set on the primary. This does not matter for anything in this installation procedure itself. It does matter before any future maintenance operation that authenticates as `serverconf_admin` locally on this node, and before this node is ever promoted to the primary role: verify at that time, against the accepted package implementation's own use of this property, that this node's `/etc/xroad.properties` actually matches the database role's real, current password, using your organization's approved secret-handling process, rather than assuming replication already took care of it. Do not copy the primary's entire `/etc/xroad.properties` file here as a shortcut, and do not invent an automated synchronization mechanism between the two files.
+
 ## Phase 9 - Verify PostgreSQL streaming replication
 
 On the **primary**:
@@ -566,10 +666,11 @@ On the **secondary**:
 
 ```bash
 sudo -u postgres psql -p 5433 -c "select pg_is_in_recovery();"
-sudo -u postgres psql -p 5433 -c "select status, received_lsn, latest_end_lsn from pg_stat_wal_receiver;"
+sudo -u postgres psql -p 5433 -c \
+  "select status, written_lsn, flushed_lsn, latest_end_lsn, sender_host, sender_port from pg_stat_wal_receiver;"
 ```
 
-Expected result: `pg_is_in_recovery()` = `t`, and `pg_stat_wal_receiver.status` = `streaming`.
+The validated PostgreSQL 16 environment exposes `written_lsn` and `flushed_lsn` in `pg_stat_wal_receiver`. Do not use `received_lsn`; it is not a column in the tested PostgreSQL 16 view. Expected result: `pg_is_in_recovery()` = `t`; `pg_stat_wal_receiver.status` = `streaming`; `sender_host` identifies `<PRIMARY_IP>`; `sender_port` = `5433`.
 
 **STOP** if either side does not show streaming replication. Check the PostgreSQL logs on both nodes (`/var/log/postgresql/postgresql-<PG_MAJOR>-serverconf.log`) for the specific connection or certificate error before continuing; see [HA Troubleshooting](../troubleshooting/high-availability.md) for the common causes.
 
@@ -595,10 +696,10 @@ The password must be the **identical** value used on the primary: the `servercon
 Verify the change without printing the password:
 
 ```bash
-grep -E 'serverconf\.hibernate\.connection\.(url|username)|messagelog\.hibernate\.connection\.url' /etc/xroad/db.properties
+grep -E '^(serverconf|messagelog)\.hibernate\.connection\.(url|username)' /etc/xroad/db.properties
 ```
 
-Expected result, on both nodes (re-run the same command on the primary to compare): `serverconf.hibernate.connection.url` shows `127.0.0.1:5433`, `serverconf.hibernate.connection.username` shows `serverconf`, on each node; the `messagelog` URL line is unchanged on each node (still port `5432`). This command never prints `serverconf.hibernate.connection.password`; do not add a line that would.
+Expected result, on both nodes (re-run the same command on the primary to compare): `serverconf.hibernate.connection.url` shows `127.0.0.1:5433`, `serverconf.hibernate.connection.username` shows `serverconf`, on each node; the `messagelog` URL line is unchanged on each node (still port `5432`). This command never prints `serverconf.hibernate.connection.password`; do not add a line that would. If this deployment's `url` value has been customized to embed a credential directly (JDBC syntax permits this, e.g. `jdbc:postgresql://user:password@host:port/db`), treat the printed `url` line itself as sensitive and redact it before sharing this output; CamDX's own default `url` format carries no such credential.
 
 **Never synchronize `db.properties` with `rsync`.** It is excluded in both Phase 12 (scheduled) and Phase 19 (one-time bootstrap) precisely because each node's copy must independently point at its own local view of the replicated instance.
 
@@ -725,10 +826,15 @@ sudo -u xroad sh -c 'cat /tmp/primary-hostkey.pub >> /home/xroad/.ssh/known_host
 rm -f /tmp/primary-hostkey.pub
 ```
 
-Now test the connection. This should succeed with no host-key prompt, because the key is already verified and trusted:
+Now test the connection, explicitly pinning the same `known_hosts` file and strict checking the sync service itself will use, rather than relying on SSH's default lookup. This should succeed with no host-key prompt, because the key is already verified and trusted:
 
 ```bash
-sudo -u xroad ssh -i /home/xroad/.ssh/id_xroad_sync xroad-slave@<PRIMARY_IP> "echo connection-ok"
+sudo -u xroad ssh \
+  -i /home/xroad/.ssh/id_xroad_sync \
+  -o UserKnownHostsFile=/home/xroad/.ssh/known_hosts \
+  -o StrictHostKeyChecking=yes \
+  xroad-slave@<PRIMARY_IP> \
+  "echo connection-ok"
 ```
 
 Expected result: the command prints `connection-ok`, with no password prompt and no host-key prompt.
@@ -758,7 +864,7 @@ User=xroad
 Group=xroad
 Type=oneshot
 ExecStartPre=/usr/bin/test ! -f /var/tmp/xroad/sync-disabled
-ExecStart=/usr/bin/rsync -e "ssh -i /home/xroad/.ssh/id_xroad_sync -o ConnectTimeout=5" -aqz --timeout=10 --delete-delay --exclude db.properties --exclude "/conf.d/node.ini" --exclude "*.tmp" --exclude "/postgresql" --exclude "/globalconf" --exclude "/gpghome" --delay-updates --log-file=/var/log/xroad/slave-sync.log xroad-slave@<PRIMARY_IP>:/etc/xroad/ /etc/xroad/
+ExecStart=/usr/bin/rsync -e "ssh -i /home/xroad/.ssh/id_xroad_sync -o UserKnownHostsFile=/home/xroad/.ssh/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=5" -aqz --timeout=10 --delete-delay --exclude db.properties --exclude db.properties.pre-ha --exclude "/conf.d/node.ini" --exclude "*.tmp" --exclude "/postgresql" --exclude "/globalconf" --exclude "/gpghome" --delay-updates --log-file=/var/log/xroad/slave-sync.log xroad-slave@<PRIMARY_IP>:/etc/xroad/ /etc/xroad/
 
 [Install]
 WantedBy=multi-user.target
@@ -977,13 +1083,21 @@ sudo systemctl restart xroad-proxy
 
 ## Phase 17 - Start the PRIMARY application services only
 
-On the **primary only**:
+On the **primary only**, first unmask the six services Phase 3 masked, then start them:
 
 ```bash
+sudo systemctl unmask \
+  xroad-confclient \
+  xroad-signer \
+  xroad-proxy \
+  xroad-proxy-ui-api \
+  xroad-monitor \
+  xroad-addon-messagelog
+
 sudo systemctl start xroad-confclient xroad-signer xroad-proxy xroad-proxy-ui-api xroad-monitor xroad-addon-messagelog
 ```
 
-Do **not** start these services on the secondary yet; it does not have a usable configuration until after Initial Configuration and the one-time bootstrap sync (Phase 18-19).
+Do **not** unmask or start these services on the secondary yet; it does not have a usable configuration until after Initial Configuration and the one-time bootstrap sync (Phase 18-19). The secondary's six services remain masked until Phase 20.
 
 Verify on the primary:
 
@@ -1008,18 +1122,26 @@ Now that the primary has a real configuration, copy it to the secondary once, ma
 On the **secondary**:
 
 ```bash
-sudo -u xroad rsync -e "ssh -i /home/xroad/.ssh/id_xroad_sync" -avz --delete \
-  --exclude db.properties --exclude "/postgresql" --exclude "/conf.d/node.ini" --exclude "/gpghome" \
+sudo -u xroad rsync -e "ssh -i /home/xroad/.ssh/id_xroad_sync -o UserKnownHostsFile=/home/xroad/.ssh/known_hosts -o StrictHostKeyChecking=yes" -avz --delete \
+  --exclude db.properties --exclude db.properties.pre-ha --exclude "/postgresql" --exclude "/conf.d/node.ini" --exclude "/gpghome" \
   xroad-slave@<PRIMARY_IP>:/etc/xroad/ /etc/xroad/
 ```
 
-This bootstrap exclusion list is deliberately smaller than the ongoing scheduled sync's: it still excludes the four permanently node-local items (`db.properties`, the replication certificates under `/postgresql`, `node.ini`, and `/gpghome`), but it does **not** exclude `/globalconf`, because the secondary needs a working copy of the global configuration to start from. After this one-time copy, `xroad-confclient` running on the secondary (once started, Phase 20) independently fetches and maintains its own global configuration going forward; it does not depend on further `rsync` updates for this. That is why the ongoing scheduled sync (Phase 12) permanently excludes `/globalconf`: continuing to overwrite it from the primary's copy would fight with the secondary's own `confclient` process.
+This bootstrap exclusion list is deliberately smaller than the ongoing scheduled sync's: it still excludes the five permanently node-local items (`db.properties`, its pre-HA rollback copy `db.properties.pre-ha`, the replication certificates under `/postgresql`, `node.ini`, and `/gpghome`), but it does **not** exclude `/globalconf`, because the secondary needs a working copy of the global configuration to start from. After this one-time copy, `xroad-confclient` running on the secondary (once started, Phase 20) independently fetches and maintains its own global configuration going forward; it does not depend on further `rsync` updates for this. That is why the ongoing scheduled sync (Phase 12) permanently excludes `/globalconf`: continuing to overwrite it from the primary's copy would fight with the secondary's own `confclient` process.
 
 ## Phase 20 - Start the SECONDARY application services
 
-On the **secondary**:
+On the **secondary**, now that Phase 19's bootstrap sync is complete, first unmask the six services Phase 3 masked, then start them:
 
 ```bash
+sudo systemctl unmask \
+  xroad-confclient \
+  xroad-signer \
+  xroad-proxy \
+  xroad-proxy-ui-api \
+  xroad-monitor \
+  xroad-addon-messagelog
+
 sudo systemctl start xroad-confclient xroad-signer xroad-proxy xroad-proxy-ui-api xroad-monitor xroad-addon-messagelog
 ```
 
@@ -1049,10 +1171,16 @@ Expected result: `xroad-confclient` is `active`; `/etc/xroad/globalconf` contain
 Confirm the AUTH and SIGN certificate/key files under `/etc/xroad/signer` exist on the secondary and match the primary, without printing or checksumming any private-key content:
 
 ```bash
-sudo -u xroad find /etc/xroad/signer -maxdepth 1 -printf '%f %s\n' | sort
+(
+  cd /
+  sudo -u xroad find /etc/xroad/signer \
+    -maxdepth 1 \
+    -printf '%f %s\n' |
+    sort
+)
 ```
 
-Expected result: the secondary's listing of filenames and sizes matches the primary's equivalent listing (run the same command on the primary to compare). Do not expect the secondary's modification timestamps to be at or after the Phase 19 bootstrap sync time: the sync runs `rsync -a`, which preserves the source's original modification times, so the secondary's copy legitimately carries the primary's original timestamp, which may be well before the sync ran. Filename/size matching, not timestamps, is the evidence here. This command prints filenames and sizes only; it never prints or hashes private-key content, so it is safe to include in evidence/escalation records.
+Run this from `/`, not from an arbitrary administrator's home directory: `sudo -u xroad find ...` inherits the shell's current working directory, and a directory the `xroad` account cannot itself access can cause the command to fail for a reason unrelated to the signer directory itself. Expected result: the secondary's listing of filenames and sizes matches the primary's equivalent listing (run the same command on the primary to compare). Do not expect the secondary's modification timestamps to be at or after the Phase 19 bootstrap sync time: the sync runs `rsync -a`, which preserves the source's original modification times, so the secondary's copy legitimately carries the primary's original timestamp, which may be well before the sync ran. Filename/size matching, not timestamps, is the evidence here. This command prints filenames and sizes only; it never prints or hashes private-key content, so it is safe to include in evidence/escalation records.
 
 The software token shows as present but likely **not yet logged in** on the secondary. **This must be done explicitly**: replicating the token file does not automatically unlock it. Using the retained `xroad-security-officer` role, log in via **Keys and Certificates, Token, Login**, entering the same PIN used on the primary. **A successful login here is itself confirming evidence that the signer/token state propagated correctly**: if the PIN that works on the primary is rejected on the secondary, that indicates the token/key state did not propagate as expected, and you should treat it as a STOP condition per [HA Troubleshooting](../troubleshooting/high-availability.md) rather than retrying the PIN. Do this login again after any later token-state change on the primary, or after a secondary reboot.
 
@@ -1082,7 +1210,7 @@ Your own load-balancer administrator implements this using whichever product you
 - Layer 4 / TCP load balancing with TLS passthrough. The load balancer must not terminate TLS; the Security Server does that. This does not eliminate the possibility of some in-flight message loss on a node failure; it is a load-balancing architecture, not a zero-loss fault-tolerance guarantee.
 - Health check: `HTTP GET` to port `5588` on each backend, expecting `200`. A backend must be removed from rotation on any other response.
 - Forward TCP `5500` and `5577` to both nodes, per [Network Requirements](../network-requirements.md) §8.
-- Forward your deployment's client-proxy port (`<CLIENT_PROXY_PORT>`) to both nodes, **only if** your HA Deployment Profile §2 records "Client-proxy traffic forwarded through VIP" as `YES`. If it records `NO`, skip this VIP client-proxy forwarding step. This HA procedure does not define an alternate consumer-to-client-proxy path. If your deployment requires one, it must be separately defined and approved as stated in the HA Deployment Profile §2. Do not infer or invent that path here.
+- Forward every client-proxy port your deployment uses (`<CLIENT_PROXY_PORT_1>`, `<CLIENT_PROXY_PORT_2>`, ... as recorded in your HA Deployment Profile §2) to both nodes, **only if** that profile records "Client-proxy traffic forwarded through VIP" as `YES`. A deployment may use more than one client-proxy port (for example, separate HTTP and HTTPS listeners); forward and test each one recorded, not just a single representative port. If the profile records `NO`, skip this VIP client-proxy forwarding step entirely, for every recorded port. This HA procedure does not define an alternate consumer-to-client-proxy path. If your deployment requires one, it must be separately defined and approved as stated in the HA Deployment Profile §2. Do not infer or invent that path here.
 - Do not load-balance TCP `4000` (Admin UI) as if both nodes were equally writable; the secondary's UI is read-only. Point administrators at the primary directly, or make the VIP's `4000` forwarding explicit about which node it reaches, per your own administration network's needs.
 - Support connection draining, so a node you place into maintenance mode (Phase 26) finishes in-flight connections rather than dropping them abruptly.
 
@@ -1119,26 +1247,31 @@ backend bk_xroad_5577
 
 `option httpchk GET /` plus `http-check expect status 200` makes HAProxy's health probe implement the documented requirement exactly: HAProxy opens a separate check connection to `check port 5588` and sends a real `HTTP GET /`, keeping a backend in rotation only on a literal `200` response; a `500` (failed check) or `503` (maintenance mode) removes it, the same as the health endpoint's own documented contract. This check connection is independent of the backend's own `mode tcp` data-plane connections on `5500`/`5577`, which still never get HTTP semantics applied to them and are passed through unmodified; a bare TCP connect (`option tcp-check`) is not sufficient here, since it would leave an unhealthy backend (`500`) or a deliberately maintenance-mode backend (`503`) in rotation as long as the TCP port itself still accepts connections. No `bind ... ssl` or `mode http` directive appears anywhere in this excerpt; HAProxy only passes the data-plane TCP stream through unmodified, consistent with the Layer-4/TLS-passthrough requirement above.
 
-**Include the block below only if your HA Deployment Profile §2 records "Client-proxy traffic forwarded through VIP" as `YES`.** If it records `NO`, do not add this block to your HAProxy configuration at all: the client-proxy port is not forwarded through this load balancer in your deployment, and the two `frontend`/`backend` pairs above are the complete reference configuration for you.
+**Include the block below only if your HA Deployment Profile §2 records "Client-proxy traffic forwarded through VIP" as `YES`.** If it records `NO`, do not add any client-proxy block to your HAProxy configuration at all: no client-proxy port is forwarded through this load balancer in your deployment, and the two `frontend`/`backend` pairs above are the complete reference configuration for you.
+
+This is a repeatable template: your deployment may record more than one client-proxy port (`<CLIENT_PROXY_PORT_1>`, `<CLIENT_PROXY_PORT_2>`, ... in your HA Deployment Profile §2). Repeat this exact `frontend`/`backend` pair once per recorded port, substituting `<N>` with that port's own number in the profile (`1`, `2`, ...) and `<CLIENT_PROXY_PORT_N>` with that port's actual value, so each port gets its own uniquely named `frontend`/`backend` pair:
 
 ```text
 # /etc/haproxy/haproxy.cfg (excerpt - educational reference only)
 # Only if HA Deployment Profile §2 "Client-proxy traffic forwarded through VIP" = YES.
+# Repeat this frontend/backend pair once per recorded client-proxy port.
 
-frontend ft_xroad_clientproxy
-    bind *:<CLIENT_PROXY_PORT>
+frontend ft_xroad_clientproxy_<N>
+    bind *:<CLIENT_PROXY_PORT_N>
     mode tcp
-    default_backend bk_xroad_clientproxy
+    default_backend bk_xroad_clientproxy_<N>
 
-backend bk_xroad_clientproxy
+backend bk_xroad_clientproxy_<N>
     mode tcp
     option httpchk GET /
     http-check expect status 200
-    server primary   <PRIMARY_IP>:<CLIENT_PROXY_PORT>   check port 5588
-    server secondary <SECONDARY_IP>:<CLIENT_PROXY_PORT> check port 5588
+    server primary   <PRIMARY_IP>:<CLIENT_PROXY_PORT_N>   check port 5588
+    server secondary <SECONDARY_IP>:<CLIENT_PROXY_PORT_N> check port 5588
 ```
 
-The same health-check semantics described above apply to this block: `check port 5588` keeps a backend in rotation only on a literal `200`, and the client-proxy port's own `mode tcp` data-plane connections are passed through unmodified here as well, never terminated or inspected by HAProxy.
+For example, with two recorded ports `8080` and `8443`, this becomes two concrete pairs: `ft_xroad_clientproxy_1`/`bk_xroad_clientproxy_1` binding `8080`, and `ft_xroad_clientproxy_2`/`bk_xroad_clientproxy_2` binding `8443`, each with its own `server` lines using that same port number on both `<PRIMARY_IP>` and `<SECONDARY_IP>`.
+
+The same health-check semantics described above apply to every one of these blocks: `check port 5588` keeps a backend in rotation only on a literal `200`, and each client-proxy port's own `mode tcp` data-plane connections are passed through unmodified, never terminated or inspected by HAProxy.
 
 ## Phase 24 - Verify the load balancer
 
@@ -1162,7 +1295,7 @@ nc -vz <VIP_FQDN> 5500
 nc -vz <VIP_FQDN> 5577
 ```
 
-**If your HA Deployment Profile §2 records "Client-proxy traffic forwarded through VIP" as `YES`**, also run the equivalent `nc -vz <VIP_FQDN> <CLIENT_PROXY_PORT>` for your deployment's client-proxy port, from an authorized consumer-network test host. Expected result: `succeeded` or `open`. If that field records `NO`, skip this check; the client-proxy port is not forwarded through the VIP in your deployment.
+**If your HA Deployment Profile §2 records "Client-proxy traffic forwarded through VIP" as `YES`**, also run the equivalent `nc -vz <VIP_FQDN> <CLIENT_PROXY_PORT_N>` once for **every** client-proxy port recorded in that profile (`<CLIENT_PROXY_PORT_1>`, `<CLIENT_PROXY_PORT_2>`, ...), from an authorized consumer-network test host. Do not stop after testing only one recorded port if more than one is recorded. Expected result for each: `succeeded` or `open`. If that field records `NO`, skip this check entirely; no client-proxy port is forwarded through the VIP in your deployment.
 
 Direct per-backend `5500`/`5577` checks, if you also want them, are subject to the same source restriction (the backend data-plane CIDRs, not an arbitrary workstation):
 
@@ -1248,7 +1381,33 @@ For **each** node in turn:
    ```bash
    sudo systemctl restart xroad-confclient xroad-signer xroad-proxy xroad-proxy-ui-api xroad-monitor xroad-addon-messagelog
    ```
-4. Verify:
+4. **Wait for the health listener to become reachable before trusting any health-check result.** `systemctl is-active xroad-proxy` can already report `active` while the health check's underlying Java listener on TCP `5588` still briefly refuses connections; a bare `curl` immediately after the restart can therefore fail for a reason that has nothing to do with the node's actual health. Use this bounded retry loop instead of a single, immediate check:
+   ```bash
+   HEALTH_LISTENER_READY=0
+
+   for attempt in $(seq 1 24); do
+     echo "health readiness attempt $attempt"
+
+     if HEALTH_RESPONSE="$(curl -sS -i \
+         --connect-timeout 2 \
+         --max-time 5 \
+         http://127.0.0.1:5588/ 2>&1)"; then
+       printf '%s\n' "$HEALTH_RESPONSE"
+       HEALTH_LISTENER_READY=1
+       break
+     fi
+
+     printf '%s\n' "$HEALTH_RESPONSE"
+     sleep 5
+   done
+
+   if [ "$HEALTH_LISTENER_READY" -ne 1 ]; then
+     echo "STOP: the health listener did not become reachable within the bounded readiness window."
+     exit 1
+   fi
+   ```
+   A connection refusal during the loop means the listener is not yet ready; keep retrying within the bounded window. Once the loop exits with `HEALTH_LISTENER_READY=1`, interpret the response it printed: `HTTP/1.1 200 OK` means healthy; `HTTP/1.1 500` because the response body names a locked software token means the listener is ready but a security officer must log the token in manually (Phase 21's method); any other `500` reason must be resolved according to the specific failure the response body names (see [HA Troubleshooting](../troubleshooting/high-availability.md)). **STOP** and keep this node out of load-balancer rotation if the listener never becomes reachable inside this bounded window; do not repeat blind, unbounded restarts on your own in that case; escalate with the exact output captured above.
+5. Verify:
    - services return healthy: `systemctl is-active xroad-confclient xroad-signer xroad-proxy xroad-proxy-ui-api xroad-monitor xroad-addon-messagelog xroad-opmonitor` all `active`;
    - `serverconf` remains reachable: `sudo -u postgres pg_isready -p 5433`;
    - node role is still correct: `cat /etc/xroad/conf.d/node.ini`;
@@ -1256,10 +1415,10 @@ For **each** node in turn:
    - on the secondary specifically, `xroad-sync.timer`/`.service` remain healthy (Phase 12);
    - global configuration is valid: `ls -la /etc/xroad/globalconf`;
    - local Operational Monitoring is healthy: `systemctl is-active xroad-opmonitor`;
-   - the health endpoint returns `200` once token state is confirmed valid (re-log the token in per Phase 21 if needed).
-5. Only after all checks in step 4 pass, execute your HA Deployment Profile §6's recorded backend re-enable/return-to-rotation method against that node.
-6. Confirm from the load-balancer's own operational/status interface that the backend is healthy and in rotation again.
-7. Repeat a known-good real API request through the VIP (as in Phase 25).
+   - the health endpoint returns `200` once token state is confirmed valid (re-log the token in per Phase 21 if needed; step 4 above already confirmed the listener itself is reachable).
+6. Only after all checks in step 5 pass, execute your HA Deployment Profile §6's recorded backend re-enable/return-to-rotation method against that node.
+7. Confirm from the load-balancer's own operational/status interface that the backend is healthy and in rotation again.
+8. Repeat a known-good real API request through the VIP (as in Phase 25).
 
 ### Full OS reboot recovery
 
@@ -1288,8 +1447,34 @@ For **each** node in turn:
    ssh -o UserKnownHostsFile=./ha-known-hosts -o StrictHostKeyChecking=yes <PRIMARY_OS_ADMIN_USER>@<PRIMARY_IP>
    ```
 
-   The node will not accept SSH connections for some period while it boots; retry the `ssh` command above every 30 seconds or so until it connects. ICMP reachability (`ping <SECONDARY_IP>`/`ping <PRIMARY_IP>`) is not a prerequisite for SSH and is not required before retrying; you may check it as optional supplementary information, but a blocked ping is not a STOP condition and must not be used to decide the node is unreachable. The authoritative recovery signal is the SSH connection itself succeeding on TCP `22`, with the host key matching `./ha-known-hosts` exactly as it already does (do not expect a prompt here: `StrictHostKeyChecking=yes` against the file you already populated in Phase 5 means this either connects silently or fails closed, never prompts). **If you are reconnecting from a different workstation or directory** where `ha-ca/ha-known-hosts` does not exist, do not fall back to an unverified connection: repeat the independent host-key fingerprint verification from Phase 5 for this node, add the verified key to a dedicated file on that workstation, and use that file with the same `-o UserKnownHostsFile=...` /`-o StrictHostKeyChecking=yes` options instead. Once reconnected, run the verification commands in step 3 below.
-3. After boot, verify:
+   The node will not accept SSH connections for some period while it boots; retry the `ssh` command above every 30 seconds or so until it connects. ICMP reachability (`ping <SECONDARY_IP>`/`ping <PRIMARY_IP>`) is not a prerequisite for SSH and is not required before retrying; you may check it as optional supplementary information, but a blocked ping is not a STOP condition and must not be used to decide the node is unreachable. The authoritative recovery signal is the SSH connection itself succeeding on TCP `22`, with the host key matching `./ha-known-hosts` exactly as it already does (do not expect a prompt here: `StrictHostKeyChecking=yes` against the file you already populated in Phase 5 means this either connects silently or fails closed, never prompts). **If you are reconnecting from a different workstation or directory** where `ha-ca/ha-known-hosts` does not exist, do not fall back to an unverified connection: repeat the independent host-key fingerprint verification from Phase 5 for this node, add the verified key to a dedicated file on that workstation, and use that file with the same `-o UserKnownHostsFile=...` /`-o StrictHostKeyChecking=yes` options instead. Once reconnected, continue with step 3 below.
+3. **Wait for the health listener to become reachable before trusting any health-check result.** A successful SSH reconnect only proves the OS is up; `xroad-proxy` can already report `active` while its health listener on TCP `5588` still briefly refuses connections after boot. Run this bounded retry loop from the reconnected session, on the node that just rebooted:
+   ```bash
+   HEALTH_LISTENER_READY=0
+
+   for attempt in $(seq 1 24); do
+     echo "health readiness attempt $attempt"
+
+     if HEALTH_RESPONSE="$(curl -sS -i \
+         --connect-timeout 2 \
+         --max-time 5 \
+         http://127.0.0.1:5588/ 2>&1)"; then
+       printf '%s\n' "$HEALTH_RESPONSE"
+       HEALTH_LISTENER_READY=1
+       break
+     fi
+
+     printf '%s\n' "$HEALTH_RESPONSE"
+     sleep 5
+   done
+
+   if [ "$HEALTH_LISTENER_READY" -ne 1 ]; then
+     echo "STOP: the health listener did not become reachable within the bounded readiness window."
+     exit 1
+   fi
+   ```
+   A connection refusal during the loop means the listener is not yet ready; keep retrying within the bounded window. Once the loop exits with `HEALTH_LISTENER_READY=1`, interpret the response it printed: `HTTP/1.1 200 OK` means healthy; `HTTP/1.1 500` because the response body names a locked software token is expected post-reboot behavior, covered in step 5 below; any other `500` reason must be resolved according to the specific failure the response body names (see [HA Troubleshooting](../troubleshooting/high-availability.md)). **STOP** and keep this node out of load-balancer rotation if the listener never becomes reachable inside this bounded window; do not repeat blind, unbounded reboots or restarts on your own in that case; escalate with the exact output captured above.
+4. After boot, verify:
    - the dedicated `serverconf` PostgreSQL instance is active;
    - PostgreSQL streaming replication is healthy (repeat the Phase 9 checks);
    - **on the secondary only**, `xroad-sync.service`/`.timer` are enabled and the boot-time sync completed successfully:
@@ -1304,11 +1489,11 @@ For **each** node in turn:
    - the X-Road application services recovered: `systemctl is-active xroad-confclient xroad-signer xroad-proxy xroad-proxy-ui-api xroad-monitor xroad-addon-messagelog xroad-opmonitor`;
    - global configuration is valid;
    - local Operational Monitoring is healthy.
-4. **Expected post-reboot token behavior:** because this procedure uses manual secondary token login by default, the software token may be locked after a reboot (on either node). The health endpoint may therefore return `500` until a security officer logs the token in again. This is expected, not a fault. Log the token in (Phase 21's method on the secondary; the Admin UI directly on the primary), then confirm the health endpoint returns `200`.
-5. Only after all checks in steps 3-4 pass, execute your HA Deployment Profile §6's recorded backend re-enable/return-to-rotation method against that node.
-6. Confirm from the load-balancer's own operational/status interface that the backend is healthy and in rotation again.
-7. Perform a known-good real API request through the VIP.
-8. Confirm the request succeeds while the other node remains available throughout.
+5. **Expected post-reboot token behavior:** because this procedure uses manual secondary token login by default, the software token may be locked after a reboot (on either node). The health endpoint may therefore return `500` until a security officer logs the token in again. This is expected, not a fault. Log the token in (Phase 21's method on the secondary; the Admin UI directly on the primary), then confirm the health endpoint returns `200`.
+6. Only after all checks in steps 3-5 pass, execute your HA Deployment Profile §6's recorded backend re-enable/return-to-rotation method against that node.
+7. Confirm from the load-balancer's own operational/status interface that the backend is healthy and in rotation again.
+8. Perform a known-good real API request through the VIP.
+9. Confirm the request succeeds while the other node remains available throughout.
 
 Only after both the service-restart and OS-reboot recovery tests pass on both nodes may you proceed to Phase 28's acceptance checklist.
 
@@ -1334,14 +1519,14 @@ Before handing this deployment over or declaring it production-ready, confirm ev
   **If the profile says `QUERYID`:**
   ```bash
   sudo -u postgres psql -p 5432 -Atc \
-    "select id, time, queryid, memberclass, membercode, subsystemcode, response from logrecord where queryid = '<the correlation value captured for this node's transaction>' order by time desc;" \
+    "select id, time, queryid, memberclass, membercode, subsystemcode, response from messagelog.logrecord where queryid = '<the correlation value captured for this node's transaction>' order by time desc;" \
     messagelog
   ```
 
   **If the profile says `XREQUESTID`:**
   ```bash
   sudo -u postgres psql -p 5432 -Atc \
-    "select id, time, xrequestid, memberclass, membercode, subsystemcode, response from logrecord where xrequestid = '<the correlation value captured for this node's transaction>' order by time desc;" \
+    "select id, time, xrequestid, memberclass, membercode, subsystemcode, response from messagelog.logrecord where xrequestid = '<the correlation value captured for this node's transaction>' order by time desc;" \
     messagelog
   ```
 

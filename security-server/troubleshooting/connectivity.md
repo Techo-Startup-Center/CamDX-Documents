@@ -1,6 +1,6 @@
 # CamDX Security Server - Connectivity Troubleshooting
 
-This is the canonical troubleshooting guide for CamDX 7.8.2 network/connectivity failures, covering Ubuntu, RHEL 9, and container deployments. It diagnoses; it does not duplicate the CamDX IP matrix, see [`../network-requirements.md`](../network-requirements.md) for that, or prescribe unvalidated remediation.
+This is the canonical troubleshooting guide for CamDX 7.8.3 network/connectivity failures, covering Ubuntu, RHEL 9, and container deployments. It diagnoses; it does not duplicate the CamDX IP matrix, see [`../network-requirements.md`](../network-requirements.md) for that, or prescribe unvalidated remediation.
 
 ## 1. Diagnose before you change anything
 

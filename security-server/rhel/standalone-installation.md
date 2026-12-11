@@ -1,6 +1,6 @@
 # CamDX Security Server - RHEL Standalone Installation
 
-**Supported:** RHEL 9, x86_64, CamDX 7.8.2
+**Supported:** RHEL 9, x86_64, CamDX 7.8.3
 
 This document is for a fresh installation onto a new host only. If this is an existing CamDX Security Server, do not use this fresh-install procedure. Contact CamDX for coordinated migration guidance. This document does not cover High Availability; if your organization requires HA, contact CamDX before deployment.
 
@@ -53,6 +53,26 @@ Confirm this returns `Enforcing` before proceeding.
 
 ## 3. Repository setup
 
+### 3.0 Dependency repository availability gate
+
+CamDX's own repository (configured below in §3.3) carries only the CamDX packages themselves. Every dependency, including `crudini` (via EPEL, §3.2) and `postgresql-server` (used by `xroad-database-local`, §5), must resolve from your trusted RHEL BaseOS/AppStream repositories, or your organization's approved institutional mirror providing equivalent content. Confirm this now, before configuring anything CamDX-specific, so a missing or misconfigured base dependency source produces a clear, early signal here rather than a confusing failure several steps later.
+
+```bash
+sudo dnf repolist --enabled
+```
+
+Confirm a BaseOS-equivalent and an AppStream-equivalent repository both appear and are enabled. Repository IDs vary by registration method (Red Hat Subscription Management, Satellite, an approved institutional mirror, etc.); this guide does not require a specific repository ID, only that both categories of content are actually configured.
+
+```bash
+sudo dnf repoquery --qf '%{name} %{version} %{reponame}\n' postgresql-server
+```
+
+Expected result: at least one line, naming a BaseOS/AppStream (or approved mirror) repository as the source. More than one line is not itself a problem (for example, a registered host and an enabled local mirror can both legitimately offer the same package); the check fails only if the command returns nothing or an error. `postgresql-server` is a real dependency this installation requires later (§5, pulled in by `xroad-database-local`), so this is a concrete, early signal that base dependency access is configured.
+
+**This is a reachability signal, not final proof that the complete installation will resolve.** The authoritative proof is §4's full transaction preview, after EPEL (§3.2) and the CamDX repository (§3.3) are both configured; §3.0 exists only to catch a missing/misconfigured BaseOS/AppStream source early, before you spend time on the later steps.
+
+**STOP** if `dnf repolist --enabled` is missing either category, or the `repoquery` above returns nothing or an error. Resolve your BaseOS/AppStream (or approved mirror) access before continuing to §3.1.
+
 ```bash
 sudo dnf install -y curl gnupg2
 ```
@@ -94,13 +114,23 @@ sudo install -m 0644 "$WORKDIR/camdx-rhel-key.asc" /etc/pki/rpm-gpg/RPM-GPG-KEY-
 sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-camdx-rhel9
 ```
 
-### 3.2 EPEL
+### 3.2 EPEL, or an approved equivalent mirror
 
-A package dependency (`crudini`) is not shipped in RHEL 9's BaseOS or AppStream repositories; it is provided by EPEL.
+A package dependency (`crudini`) is not shipped in RHEL 9's BaseOS or AppStream repositories; it is typically provided by EPEL, or by your organization's approved institutional mirror providing equivalent content under its own repository ID.
 
 ```bash
 sudo dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
 ```
+
+If your organization instead uses an approved EPEL-equivalent mirror, configure it according to your own institutional procedure in place of the command above. This guide does not require that repository's ID or name to contain "epel"; what matters is that the dependency below actually resolves, not which repository ID serves it.
+
+Confirm the dependency itself actually resolves, regardless of which repository serves it:
+
+```bash
+sudo dnf repoquery --qf '%{name} %{version} %{reponame}\n' crudini
+```
+
+**STOP** if this returns nothing or an error. Do not require the printed `reponame` to contain "epel"; any trusted, enabled repository actually serving `crudini` satisfies this check. Do not continue to §3.3 with this dependency unresolved; `crudini` is required by the CamDX packages installed in §5.
 
 ### 3.3 CamDX repository
 
@@ -108,7 +138,7 @@ sudo dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.
 sudo tee /etc/yum.repos.d/camdx.repo <<'EOF'
 [camdx-rhel9]
 name=CamDX Security Server repository for RHEL 9
-baseurl=https://repository.camdx.gov.kh/repository/camdx-release-rpm/rhel/9/7.8.2
+baseurl=https://repository.camdx.gov.kh/repository/camdx-release-rpm/rhel/9/7.8.3
 enabled=1
 gpgcheck=1
 repo_gpgcheck=0
@@ -120,19 +150,21 @@ sudo dnf clean all
 sudo dnf makecache
 ```
 
+**What `gpgcheck=1`/`repo_gpgcheck=0` actually verify:** `gpgcheck=1` makes `dnf` check each individual RPM's own embedded GPG signature, against the key imported into `/etc/pki/rpm-gpg/RPM-GPG-KEY-camdx-rhel9` in §3.1, before installing it; this is the actual package-integrity guarantee, applied per package. `repo_gpgcheck=0` means `dnf` does not separately verify a detached GPG signature over this repository's own metadata (`repomd.xml`); metadata transport integrity instead relies on HTTPS/TLS to this repository's origin, not an additional repository-level signature. This does not weaken the per-package guarantee `gpgcheck=1` provides; it means the metadata-fetch step itself has one less independent check than a repository that also publishes signed metadata.
+
 ## 4. Pre-install check
 
 ```bash
 dnf info xroad-securityserver
 ```
 
-The output must show `Version: 7.8.2`, `Release: 2.el9`, from your configured CamDX repository. If the candidate does not resolve to `7.8.2-2.el9`, stop. Check for a stale or conflicting repository entry under `/etc/yum.repos.d/`, correct it, run `sudo dnf clean all && sudo dnf makecache` again, and re-check.
+The output must show `Version: 7.8.3`, `Release: 1.el9`, from your configured CamDX repository. If the candidate does not resolve to `7.8.3-1.el9`, stop. Check for a stale or conflicting repository entry under `/etc/yum.repos.d/`, correct it, run `sudo dnf clean all && sudo dnf makecache` again, and re-check.
 
 ```bash
 sudo dnf install --assumeno xroad-database-local xroad-securityserver
 ```
 
-This prints the full transaction (every package that would be installed, including dependencies) and then aborts without making any change; a nonzero exit code here is expected. If `dnf` instead reports a dependency error before reaching the transaction summary, stop and recheck §3.
+This is the authoritative proof that the complete installation transaction resolves, not just one dependency: it prints the full transaction (every package that would be installed, including every BaseOS/AppStream/EPEL dependency), then aborts without making any change; a nonzero exit code here is expected. **Read the printed transaction itself; a nonzero exit code alone is not the check.** `xroad-database-local` and `xroad-securityserver` pull in several other `xroad-*` packages (for example `xroad-base`, `xroad-proxy`, and any `xroad-addon-*` packages this deployment needs); `dnf info` above only confirmed one of them. Scan the printed "Installing:"/"Installing dependencies:" list and confirm every `xroad-*` entry shows version `7.8.3` and a repository column naming your configured CamDX repository, not a stale or unexpected source; a transitively-pulled package resolving from the wrong repository or version would not necessarily produce a nonzero exit code or an error message, since the transaction can still resolve successfully against the wrong source. If `dnf` instead reports a dependency error before reaching the transaction summary, stop and recheck §3 (§3.0's BaseOS/AppStream signal and §3.2's EPEL/`crudini` confirmation were early signals only; this is the real test).
 
 ## 5. Install
 
@@ -213,7 +245,7 @@ sudo firewall-cmd --reload
 rpm -qa --qf '%{name}\t%{version}-%{release}\n' 'xroad*' | sort
 ```
 
-Every `xroad*` package should report `7.8.2-2.el9`. If versions are mixed, stop and correct the repository configuration (§3.3/§4) before proceeding.
+Every `xroad*` package should report `7.8.3-1.el9`. If versions are mixed, stop and correct the repository configuration (§3.3/§4) before proceeding.
 
 ```bash
 systemctl show -p ActiveState -p SubState -p Result --value xroad-base

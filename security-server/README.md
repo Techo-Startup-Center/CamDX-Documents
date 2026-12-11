@@ -1,6 +1,6 @@
 # CamDX Security Server
 
-Current release: **CamDX / X-Road 7.8.2**
+Current release: **CamDX / X-Road 7.8.3**
 
 This documentation is for organizations connecting to CamDX using an X-Road Security Server, whether you are deploying a new Security Server or operating an existing one.
 

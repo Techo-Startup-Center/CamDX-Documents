@@ -11,13 +11,15 @@ This guide gets a fresh Security Server deployed and ready for [Initial Configur
 | Field | Value |
 |---|---|
 | Repository | `ghcr.io/techo-startup-center/camdx/security-server` |
-| Approved tags | `7.8.2`, `noble-7.8.2` (both resolve to the digest below) |
-| Immutable digest | `sha256:95fa519adf660cf6e61a037ba9250dfdb1467ec06d6a292dbfccc09db7d71c0b` |
-| Image ID | `sha256:c4f62f32d57f7cfbeba4ecdfe825a7ea5c8daa4e70e1d7f986a54b518f27e1ce` |
+| Approved tags | `7.8.3`, `noble-7.8.3` (both resolve to the digest below) |
+| Immutable digest | `sha256:711fcc6300b13a36289c3da0a0669f12b9decd46b48bc6807ec018430b252ab7` |
+| Image ID | `sha256:c976038c553fc3938840dc061de34bf8d02a6ea5dd2c5ad02f0f666ffffd5b88` |
 | Platform | `linux/amd64` only |
 | Visibility | Public, anonymous pull |
 
 `:latest` is not published. Do not rebuild or republish this image; pull and deploy the existing artifact.
+
+The previous `7.8.2`/`noble-7.8.2` tags remain published, unchanged, at their own prior digest: they are not overwritten by this release and remain available for any deployment not yet ready to move to `7.8.3`.
 
 ## 2. Before you start
 
@@ -28,6 +30,7 @@ This guide gets a fresh Security Server deployed and ready for [Initial Configur
 - The Security Server's public-facing FQDN prepared and resolvable.
 - CamDX runtime connectivity reachable from the host running the container, see [`../network-requirements.md`](../network-requirements.md).
 - External PostgreSQL connectivity, if using the recommended default pattern (§6), either co-located on the same Docker host/network or reachable over the network.
+- **Working hostname resolution on the container's network.** The container's own initialization depends on DNS/name resolution and TLS setup succeeding on first start; a fully network-isolated launch (`docker run --network none`, or an equivalent configuration with no DNS path at all) causes hostname-resolution and TLS-initialization failures during that first start and is not supported. Use Docker's normal bridge networking (as in §4's Compose scaffold) or an equivalent network mode that provides working DNS resolution.
 
 The native Ubuntu/RHEL package-install prerequisites (EPEL, SELinux tooling, `firewalld`, `dnf`/`apt` bootstrap) do not apply here; the container's runtime dependencies are already in the image.
 
@@ -36,18 +39,18 @@ The native Ubuntu/RHEL package-install prerequisites (EPEL, SELinux tooling, `fi
 For a controlled deployment, pin the immutable digest, do not deploy against a mutable tag.
 
 ```bash
-docker pull ghcr.io/techo-startup-center/camdx/security-server@sha256:95fa519adf660cf6e61a037ba9250dfdb1467ec06d6a292dbfccc09db7d71c0b
+docker pull ghcr.io/techo-startup-center/camdx/security-server@sha256:711fcc6300b13a36289c3da0a0669f12b9decd46b48bc6807ec018430b252ab7
 ```
 
 ```bash
-docker image inspect ghcr.io/techo-startup-center/camdx/security-server@sha256:95fa519adf660cf6e61a037ba9250dfdb1467ec06d6a292dbfccc09db7d71c0b \
+docker image inspect ghcr.io/techo-startup-center/camdx/security-server@sha256:711fcc6300b13a36289c3da0a0669f12b9decd46b48bc6807ec018430b252ab7 \
   --format '{{.Id}} {{.Architecture}}/{{.Os}}'
 ```
 
 Expected output:
 
 ```text
-sha256:c4f62f32d57f7cfbeba4ecdfe825a7ea5c8daa4e70e1d7f986a54b518f27e1ce amd64/linux
+sha256:c976038c553fc3938840dc061de34bf8d02a6ea5dd2c5ad02f0f666ffffd5b88 amd64/linux
 ```
 
 If the local Image ID does not match exactly, stop. Do not deploy an unverified image; re-pull the exact digest above, or escalate to CamDX.
@@ -96,7 +99,7 @@ volumes:
 ```yaml
 services:
   security-server:
-    image: ghcr.io/techo-startup-center/camdx/security-server@sha256:95fa519adf660cf6e61a037ba9250dfdb1467ec06d6a292dbfccc09db7d71c0b
+    image: ghcr.io/techo-startup-center/camdx/security-server@sha256:711fcc6300b13a36289c3da0a0669f12b9decd46b48bc6807ec018430b252ab7
     container_name: camdx-security-server
     restart: unless-stopped
 
@@ -146,6 +149,10 @@ Capture `docker logs` output before any deliberate container recreation if recen
 
 If using the local-PostgreSQL path (§6) instead of the external-database pattern, `/var/lib/postgresql/16/main` must also be persisted via its own volume.
 
+**Runtime-generated TLS credentials.** The image does not ship with any pre-generated internal/admin TLS key or certificate baked in; X-Road's internal and Admin UI TLS material is generated fresh at first container initialization and stored under `/etc/xroad/ssl/`, inside the persisted `/etc/xroad` volume from §4: it survives container recreation along with the rest of that tree, and is not regenerated on a later start as long as the volume is reused. (The local-PostgreSQL path's own, separate TLS material for the embedded database, relevant only if you use the non-recommended pattern in §6, lives under `/etc/ssl/`, outside this persisted tree, and is regenerated on every container that starts without its own prior state; this is specific to that database's own default TLS setup, not a property of the image or of Ubuntu generally.)
+
+**Persistent member AUTH/SIGN keys.** The software token and the signer's AUTH/SIGN key material live under `/etc/xroad/signer/`, inside the same persisted `/etc/xroad` volume: they survive container recreation identically to the rest of the configuration tree, subject to the automatic token re-activation behavior in §10/§12 (the token requires `XROAD_TOKEN_PIN` to be supplied again on the container that reads it).
+
 **The validated Compose scaffold shown in §4 persists `/etc/xroad` and the external PostgreSQL data volume, but does not currently mount `/var/lib/xroad` as a separate volume.** Upstream uses `/var/lib/xroad` for backup files and messagelog archive files produced by the archiver process. This is distinct from the messagelog database itself, which is stored in the external PostgreSQL volume and is persisted exactly as described above; only the separate archive/backup files under `/var/lib/xroad` are not currently covered by a named volume in this scaffold. If these archive/backup files must survive container recreation, contact CamDX for the approved persistence/backup treatment before production use.
 
 ## 6. Database model
@@ -165,20 +172,35 @@ Use the official `postgres:16` image, not a CamDX-modified one.
 
 **Credential rotation:** `XROAD_DB_PWD` is consumed only at first initialization. Changing the environment variable on an already-initialized external database does not change the stored PostgreSQL role password. To rotate it on a running deployment:
 
-1. Update the PostgreSQL role directly, e.g. `ALTER ROLE postgres WITH PASSWORD '<new value>';` (takes effect immediately).
-2. Then update both `.env` files so they stay consistent: `POSTGRES_PASSWORD` in `postgres/.env`, and `XROAD_DB_PWD` in `security-server/.env`.
+1. Update the PostgreSQL role interactively, so the new value is never typed on the command line, never appears in shell history, and never appears in `ps` output while the command runs:
+   ```bash
+   docker exec -it camdx-postgres psql -U postgres
+   ```
+   then, at the `psql` prompt:
+   ```text
+   \password postgres
+   ```
+   Enter the new value twice when prompted. This takes effect immediately. Do not use `ALTER ROLE postgres WITH PASSWORD '...'` with the value written inline, whether on the command line or inside a script; that exposes it in shell history and in `ps` output for the duration of the command.
+2. Then update both `.env` files so they stay consistent: `POSTGRES_PASSWORD` in `postgres/.env`, and `XROAD_DB_PWD` in `security-server/.env`. Populate them non-interactively (for example `read -rs`, per §10), not by typing the value where a shell or editor might record it.
 
 Never print or echo the real credential value while performing this rotation.
 
-The image also supports a local PostgreSQL path (leave `XROAD_DB_HOST` unset). If you are considering this as your production pattern, contact CamDX first; the external-database pattern above is the one with full validated recreation/reboot coverage.
+The image also supports a local (embedded) PostgreSQL path (leave `XROAD_DB_HOST` unset). **What this path has actually been confirmed to do:** a fresh container using it starts cleanly, initializes `messagelog`, `op-monitor`, `postgres`, and `serverconf` databases inside the container, establishes a TLS-encrypted local connection to its own embedded PostgreSQL instance, and reaches a working Admin UI. This is smoke-test acceptance (confirmation that the path functions on first start), not the same thing as the recreation/recovery coverage the external-PostgreSQL pattern has (§13): the embedded path has not been tested through a container recreation, so identity/anchor/token/Admin-UI persistence across recreation is not established for it. If you are considering the embedded path as your production pattern, contact CamDX first; the external-database pattern above remains the recommended one, with the broader validated coverage.
 
 ## 7. Operational Monitoring
 
 Operational Monitoring capability is required for every CamDX Security Server. Local Operational Monitoring is baked into this image and runs automatically from first start; there is no separate install step.
 
-If your deployment requires a remote/external Operational Monitoring topology, contact CamDX before deployment.
-
 No `xroad-proxy` restart is required for OPMON in the container path (unlike the RHEL native installer); OPMON is already running from the container's first start.
+
+**What has been validated, precisely:**
+
+- Local collection of operational-monitoring data by this container's own `xroad-opmonitor` process: **confirmed**.
+- Retrieval of that data by a remote monitoring client using the standard `getSecurityServerOperationalData` SOAP query: **confirmed** (a test query against a running container returned a non-empty result set).
+- A separate, independently-deployed external OPMON node (its own Security Server-adjacent monitoring deployment, as distinct from a client simply querying this container) running against this container image: **not established** by the evidence this guide is based on.
+- Downstream ingestion of this container's operational data by CamDX Meter: **not independently established** by the evidence this guide is based on.
+
+If your deployment requires a separate external OPMON-node topology, or needs CamDX Meter ingestion confirmed for a container deployment specifically, contact CamDX before relying on it in production.
 
 ## 8. Process model
 
@@ -289,6 +311,8 @@ Expect the token to show `OK, writable, available, active`, with no `USER_PIN_IN
 | Container restart (`docker restart`, or after a Docker daemon restart) | Same container ID; `docker logs` history persists | Identity, certificates, registration, token auto-unlock, and global configuration remain intact |
 | Container recreation (`docker compose up -d --force-recreate`) | New container ID; `docker logs` and `/var/log/supervisor` are lost | Named-volume-backed state (`/etc/xroad`, external PostgreSQL data) persists, provided the volumes from §4/§5 are used |
 | Host reboot | Docker daemon restarts; containers with `restart: unless-stopped` come back automatically | Existing container, not recreated |
+
+**Confirmed by recreation testing, for the recommended pattern only (external PostgreSQL, persistent `/etc/xroad` as in §4):** Security Server identity, the configuration anchor, administrator authentication, automatic software-token activation, and Admin UI accessibility were all retained after a container recreation. This result is specific to that exact pattern; do not extrapolate it to a cross-version image upgrade (7.8.2 to 7.8.3 container upgrade/rollback remains untested; contact CamDX before attempting one) or to the embedded-PostgreSQL path (§6), which was not covered by this recreation test.
 
 Do not assume persistence across recreation merely because restart or reboot succeeded; recreation is a materially different event (new container ID, ephemeral layer discarded).
 

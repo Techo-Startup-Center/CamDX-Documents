@@ -1,6 +1,6 @@
 # Install CamDX Security Server on Ubuntu
 
-**Supported:** Ubuntu 24.04 LTS, Ubuntu 22.04 LTS, amd64, CamDX 7.8.2
+**Supported:** Ubuntu 24.04 LTS, Ubuntu 22.04 LTS, amd64, CamDX 7.8.3
 
 This guide gets a fresh Security Server installed and ready for [Initial Configuration](../initial-configuration.md). It does not configure your member identity, Security Server Code, token, keys, certificates, or registration. That is a separate step, covered there.
 
@@ -29,7 +29,7 @@ The script will:
 - verify the CamDX repository signing key, configure the repository, and confirm both the exact expected package version and that it is actually being offered by the CamDX repository (not a conflicting source) before installing anything;
 - install the Security Server with a local database and local Operational Monitoring (CamDX's default path).
 
-Run `./install-ubuntu.sh --help` for all options, or `--preflight` to check readiness without making any changes.
+Run `bash ./install-ubuntu.sh --help` for all options, or `sudo bash ./install-ubuntu.sh --preflight` to check readiness without making any changes.
 
 If your environment cannot use the supported installer, contact CamDX before performing a manual installation.
 
